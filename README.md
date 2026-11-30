@@ -83,6 +83,16 @@ Tokenizer学習は既定8MiB、入力JSONLは256MiBまで。大きいデータ�
 
 ## 4. 事前計測・ローカル学習・再開
 
+### Google Colab Pro
+
+`notebooks/train_colab.ipynb` はGPU検査から論文データ準備、事前監査、10-step GPU smoke、Drive checkpoint保存、本学習と再開までを順に実行します。ColabでNotebookを開いてGPUランタイムを選び、全セルを上から実行してください。GPU未割当なら課金学習前に停止します。Colabの認証画面が表示されたら、Google Driveへのアクセスを許可してください。
+
+学習作業は`/content`の一時領域、確定checkpointはDriveの`MyDrive/MAP44M/run-001`へ置きます。保存はcheckpointごとにSHA-256を検証し、完全なsnapshotだけを`committed.json`から参照します。再接続では同じ小規模コーパスを再生成し、Tokenizer・コーパスhash・学習設定を照合してからresumeします。異なるColabから同じrunを同時実行しないでください。強制切断でlockが残った場合は、別セッションが動作中でないことを確認してからNotebook内の明示フラグで解除します。
+
+初期データは`secemp9/arxiv-complete`の991論文sampleから最大256件を選びます。sampleは`paper_text`由来でLaTeX構造を保ちます。CC BY 4.0/CC0として宣言された本文だけを採用し、PDF・添付原資料・sourceパッケージを取得しません。データカードは原資料セットを混在ライセンスとして記載しているため、このフィルタはライセンス適合を保証する法的判断ではありません。論文の重複・版を確認し、学習前にsplit countsとmanifestを点検してください。GPU実測値はNotebookが実行された後にだけ得られます。
+
+モデル構造は44,577,280 parameterのままです。Notebookのsequence length、precision、learning rate、token上限は学習条件に影響します。microbatchとgradient accumulationは計算/メモリ効率の調整で、浮動小数点演算順の差は残ります。詳細は [Colab運用メモ](docs/COLAB.md)。
+
 ```bash
 # GPUマシン上で、小さなforward/backward/optimizer実測。checkpointを書きません。
 python -m model_as_a_paper.cli bench --config configs/map44.json \

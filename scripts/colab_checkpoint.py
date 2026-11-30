@@ -1,0 +1,139 @@
+"""Drive snapshot, verification and single-writer helpers for Colab runs."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import uuid
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for block in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def verify(run):
+    run = Path(run)
+    pointer = json.loads((run/'latest.json').read_text(encoding='utf-8'))
+    filename = pointer['file']
+    if Path(filename).name != filename or not filename.endswith('.pt'):
+        raise ValueError('invalid checkpoint pointer')
+    if sha256(run/filename) != pointer['sha256']:
+        raise ValueError('checkpoint SHA-256 mismatch')
+    import torch
+    state = torch.load(run/filename, map_location='cpu', weights_only=True)
+    if state.get('format') != 'map-checkpoint-v1':
+        raise ValueError('unsupported checkpoint format')
+    return {'file': filename, 'sha256': pointer['sha256'],
+            'steps': state['counters']['steps'], 'tokens': state['counters']['tokens'],
+            'train_config': state['train_config'], 'tokenizer_hash': state['tokenizer_hash'],
+            'corpora': state['corpora']}
+
+
+def snapshot(run, drive_run):
+    run, drive_run = Path(run), Path(drive_run)
+    metadata = verify(run)
+    drive_run.mkdir(parents=True, exist_ok=True)
+    lock = drive_run/'.colab-writer.lock'
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        raise RuntimeError('another Colab session holds the checkpoint lock') from exc
+    try:
+        os.write(fd, json.dumps({'pid': os.getpid(), 'checkpoint': metadata['file']}).encode())
+        os.close(fd); fd = None
+        staging = Path(tempfile.mkdtemp(prefix='.snapshot-', dir=drive_run))
+        try:
+            # Only a verified immutable checkpoint and its pointer are required to resume.
+            for name in (metadata['file'], 'latest.json', 'config.json', 'tokenizer.json', 'metrics.jsonl',
+                         'last_run.json'):
+                source = run/name
+                if source.exists():
+                    shutil.copy2(source, staging/name)
+            copied = verify(staging)
+            if copied != metadata:
+                raise ValueError('snapshot verification differs from local checkpoint')
+            committed_name = f"snapshot-step-{metadata['steps']:09d}-{metadata['sha256'][:12]}-{uuid.uuid4().hex[:8]}"
+            committed = drive_run/committed_name
+            os.replace(staging, committed)
+            pointer_tmp = drive_run/'.committed.json.tmp'
+            with pointer_tmp.open('w', encoding='utf-8') as f:
+                f.write(json.dumps({'directory':committed_name, 'sha256':metadata['sha256']})+'\n')
+                f.flush(); os.fsync(f.fileno())
+            os.replace(pointer_tmp, drive_run/'committed.json')
+            return metadata
+        finally:
+            if staging.exists(): shutil.rmtree(staging)
+    finally:
+        if fd is not None: os.close(fd)
+        lock.unlink(missing_ok=True)
+
+
+def restore(drive_run, run, expected_config=None, expected_tokenizer=None, expected_corpora=None):
+    drive_run = Path(drive_run)
+    pointer = json.loads((drive_run/'committed.json').read_text(encoding='utf-8'))
+    directory = pointer['directory']
+    if Path(directory).name != directory or not directory.startswith('snapshot-step-'):
+        raise ValueError('invalid Drive snapshot pointer')
+    source, destination = drive_run/directory, Path(run)
+    metadata = verify(source)
+    if metadata['sha256'] != pointer['sha256']: raise ValueError('Drive snapshot pointer hash mismatch')
+    if expected_config is not None and metadata['train_config'] != expected_config:
+        raise ValueError('Drive checkpoint learning config mismatch')
+    if expected_tokenizer is not None and metadata['tokenizer_hash'] != expected_tokenizer:
+        raise ValueError('Drive checkpoint tokenizer mismatch')
+    if expected_corpora is not None and metadata['corpora'] != expected_corpora:
+        raise ValueError('Drive checkpoint corpus mismatch')
+    destination.mkdir(parents=True, exist_ok=True)
+    for item in source.iterdir():
+        if item.is_file():
+            temp = destination/(item.name+'.restore.tmp')
+            shutil.copy2(item, temp)
+            if sha256(temp) != sha256(item): raise ValueError(f'restore copy mismatch: {item.name}')
+            os.replace(temp, destination/item.name)
+    verify(destination)
+    return metadata
+
+
+def lock(drive_run, *, release=False):
+    """Hold a Drive-level single-writer lock for the entire training invocation."""
+    drive_run = Path(drive_run); drive_run.mkdir(parents=True, exist_ok=True)
+    path = drive_run/'.training-writer.lock'
+    if release:
+        path.unlink(missing_ok=True)
+        (drive_run/'.colab-writer.lock').unlink(missing_ok=True)
+        return {'released': True}
+    payload = {'pid':os.getpid(), 'created_unix':__import__('time').time()}
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        raise RuntimeError('Drive training lock exists; inspect active Colab sessions before resuming') from exc
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(payload, f); f.flush(); os.fsync(f.fileno())
+    return payload
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest='command', required=True)
+    for name in ('verify', 'snapshot', 'restore', 'lock', 'unlock'):
+        s = sub.add_parser(name)
+        if name == 'verify': s.add_argument('--run', required=True)
+        elif name == 'snapshot':
+            s.add_argument('--run', required=True); s.add_argument('--drive-run', required=True)
+        elif name in ('restore',):
+            s.add_argument('--drive-run', required=True); s.add_argument('--run', required=True)
+        else: s.add_argument('--drive-run', required=True)
+    a = p.parse_args(argv)
+    result = (verify(a.run) if a.command == 'verify' else snapshot(a.run, a.drive_run)
+              if a.command == 'snapshot' else restore(a.drive_run, a.run)
+              if a.command == 'restore' else lock(a.drive_run, release=a.command == 'unlock'))
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+if __name__ == '__main__': main()

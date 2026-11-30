@@ -5,8 +5,11 @@ attention mask: valid causal positions cannot attend to padding on their right.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import uuid
 
 import numpy as np
 import torch
@@ -107,32 +110,39 @@ def prepare(input_path, output, vocab_size=16384, tokenizer_path=None, allow_tes
         training_ids = [r['paper_id'] for r in train_rows]
     else:
         tok = ByteBPE.load(tokenizer_path); training_ids = []
-    output.mkdir(parents=True)
-    tok.save(output/'tokenizer.json')
-    records = []; offset = 0
-    with (output/'tokens.bin').open('wb') as ft, (output/'mask.bin').open('wb') as fm, (output/'bytes.bin').open('wb') as fb:
-        for r in selected:
-            if r['kind'] == 'paper':
-                ids = [tok.bos_id] + tok.encode(r['text']) + [tok.eos_id]
-                masks = [0] + [1] * (len(ids) - 1)
-            else:
-                question = [tok.bos_id] + tok.encode(r['prompt']) + [tok.sep_id]
-                answer = tok.encode(r['answer']) + [tok.eos_id]
-                ids = question + answer; masks = [0] * len(question) + [1] * len(answer)
-            np.array(ids, dtype='<u2').tofile(ft)
-            np.array(masks, dtype='u1').tofile(fm)
-            np.array([len(tok.tokens[i]) for i in ids], dtype='<u2').tofile(fb)
-            record = {k: v for k, v in r.items() if k not in ('text', 'prompt', 'answer', '_key')}
-            record.update(start=offset, end=offset + len(ids)); records.append(record); offset += len(ids)
-    (output/'records.json').write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding='utf-8')
-    files = {name: digest(output/name) for name in ('tokens.bin', 'mask.bin', 'bytes.bin', 'records.json', 'tokenizer.json')}
-    manifest = {'format': 'map-corpus-v1', 'files': files, 'tokenizer_hash': tok.fingerprint,
-                'vocab_size': tok.capacity, 'actual_vocab_size': len(tok.tokens),
-                'tokens': offset, 'test_only': any_test, 'rejected': rejected,
-                'input_sha256': digest(input_path), 'tokenizer_training_paper_ids': training_ids,
-                'split_counts': {s: sum(r['split'] == s for r in records) for s in ('train', 'validation', 'test')}}
-    (output/'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    return manifest
+    output.parent.mkdir(parents=True, exist_ok=True)
+    staging = output.with_name(output.name + f'.part-{uuid.uuid4().hex}')
+    try:
+        staging.mkdir()
+        tok.save(staging/'tokenizer.json')
+        records = []; offset = 0
+        with (staging/'tokens.bin').open('wb') as ft, (staging/'mask.bin').open('wb') as fm, (staging/'bytes.bin').open('wb') as fb:
+            for r in selected:
+                if r['kind'] == 'paper':
+                    ids = [tok.bos_id] + tok.encode(r['text']) + [tok.eos_id]
+                    masks = [0] + [1] * (len(ids) - 1)
+                else:
+                    question = [tok.bos_id] + tok.encode(r['prompt']) + [tok.sep_id]
+                    answer = tok.encode(r['answer']) + [tok.eos_id]
+                    ids = question + answer; masks = [0] * len(question) + [1] * len(answer)
+                np.array(ids, dtype='<u2').tofile(ft)
+                np.array(masks, dtype='u1').tofile(fm)
+                np.array([len(tok.tokens[i]) for i in ids], dtype='<u2').tofile(fb)
+                record = {k: v for k, v in r.items() if k not in ('text', 'prompt', 'answer', '_key')}
+                record.update(start=offset, end=offset + len(ids)); records.append(record); offset += len(ids)
+        (staging/'records.json').write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding='utf-8')
+        files = {name: digest(staging/name) for name in ('tokens.bin', 'mask.bin', 'bytes.bin', 'records.json', 'tokenizer.json')}
+        manifest = {'format': 'map-corpus-v1', 'files': files, 'tokenizer_hash': tok.fingerprint,
+                    'vocab_size': tok.capacity, 'actual_vocab_size': len(tok.tokens),
+                    'tokens': offset, 'test_only': any_test, 'rejected': rejected,
+                    'input_sha256': digest(input_path), 'tokenizer_training_paper_ids': training_ids,
+                    'split_counts': {s: sum(r['split'] == s for r in records) for s in ('train', 'validation', 'test')}}
+        (staging/'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        # Publish only a complete corpus; same-filesystem rename is atomic.
+        os.rename(staging, output)
+        return manifest
+    finally:
+        if staging.exists(): shutil.rmtree(staging)
 
 
 class Corpus:

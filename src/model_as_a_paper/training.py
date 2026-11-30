@@ -36,11 +36,14 @@ class TrainConfig:
     seed: int = 17
     checkpoint_steps: int = 100
     checkpoint_seconds: float = 120.0
+    evaluation_interval_steps: int = 100
+    evaluation_max_windows: int = 64
     max_input_positions_per_update: int = 2_000_000
     precision: str = 'bf16'
 
     def __post_init__(self):
         for n in ('seq_len', 'batch_tokens', 'micro_batch_size', 'checkpoint_steps',
+                  'evaluation_interval_steps', 'evaluation_max_windows',
                   'cooldown_tokens', 'max_input_positions_per_update'):
             if type(getattr(self, n)) is not int or getattr(self, n) <= 0:
                 raise ValueError(f'{n} must be a positive integer')
@@ -56,7 +59,7 @@ class TrainConfig:
         if not 0 <= self.replay_ratio < 1 or not math.isfinite(self.replay_ratio):
             raise ValueError('replay_ratio must be in [0, 1)')
         if self.weight_decay < 0 or not math.isfinite(self.weight_decay): raise ValueError('bad decay')
-        if self.precision not in ('fp32', 'bf16'): raise ValueError('only fp32/bf16 supported')
+        if self.precision not in ('fp32', 'bf16', 'fp16'): raise ValueError('precision must be fp32, bf16 or fp16')
 
     def to_dict(self): return asdict(self)
 
@@ -70,8 +73,9 @@ class TrainConfig:
 
 
 def autocast_for(device, precision):
-    return (torch.autocast('cuda', dtype=torch.bfloat16)
-            if torch.device(device).type == 'cuda' and precision == 'bf16' else nullcontext())
+    if torch.device(device).type != 'cuda' or precision == 'fp32': return nullcontext()
+    dtype = torch.bfloat16 if precision == 'bf16' else torch.float16
+    return torch.autocast('cuda', dtype=dtype)
 
 
 def collect_holdouts(*corpora):
@@ -125,6 +129,7 @@ class Trainer:
         self.model = PaperLM(model_cfg).to(self.device)
         self.optimizer = torch.optim.AdamW(self.model.optimizer_groups(cfg.weight_decay),
                                           lr=cfg.learning_rate, betas=(0.9, 0.95), eps=1e-8)
+        self.scaler = torch.amp.GradScaler('cuda', enabled=self.device.type == 'cuda' and cfg.precision == 'fp16')
         self.counters = dict(steps=0, tokens=0, new_tokens=0, replay_tokens=0)
         self.streams = {}; self.parent_checkpoint_sha256 = None
         self.test_only = corpus.manifest['test_only'] or (replay is not None and replay.manifest['test_only'])
@@ -179,9 +184,13 @@ class Trainer:
                 loss = F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), y.reshape(-1),
                                        ignore_index=-100, reduction='sum')
             if not torch.isfinite(loss): raise FloatingPointError('nonfinite loss; last good checkpoint retained')
-            (loss / added).backward(); loss_sum += float(loss.detach())
+            self.scaler.scale(loss / added).backward(); loss_sum += float(loss.detach())
+        self.scaler.unscale_(self.optimizer)
         norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg.grad_clip, error_if_nonfinite=True)
-        self.optimizer.step()
+        old_scale = self.scaler.get_scale()
+        self.scaler.step(self.optimizer); self.scaler.update()
+        if self.scaler.get_scale() < old_scale:
+            raise FloatingPointError('FP16 gradient overflow; last good checkpoint retained')
         self.counters.update(steps=self.counters['steps'] + 1, tokens=self.counters['tokens'] + added,
                              new_tokens=new, replay_tokens=replay)
         return dict(**self.counters, loss=loss_sum / added, learning_rate=lr,
@@ -190,7 +199,8 @@ class Trainer:
     def state_dict(self):
         return dict(format='map-checkpoint-v1', model_config=self.model.cfg.to_dict(),
                     train_config=self.cfg.to_dict(), model=self.model.state_dict(),
-                    optimizer=self.optimizer.state_dict(), counters=self.counters.copy(),
+                    optimizer=self.optimizer.state_dict(), scaler=self.scaler.state_dict(),
+                    counters=self.counters.copy(),
                     corpora={'new': self.corpus.fingerprint,
                              'replay': None if self.replay is None else self.replay.fingerprint},
                     tokenizer_hash=self.corpus.tokenizer.fingerprint,
@@ -208,6 +218,7 @@ class Trainer:
         expected = {'new': self.corpus.fingerprint, 'replay': None if self.replay is None else self.replay.fingerprint}
         if state['corpora'] != expected: raise ValueError('resume corpus mismatch')
         self.model.load_state_dict(state['model']); self.optimizer.load_state_dict(state['optimizer'])
+        self.scaler.load_state_dict(state.get('scaler', {}))
         self.counters = state['counters'].copy()
         for key, value in state['streams'].items():
             source, length = key.split(':'); self._stream(source, int(length)).load_state_dict(value)
@@ -321,6 +332,7 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
         raise ValueError('new-token limit must be a positive integer')
     if start_cooldown and not resume: raise ValueError('cooldown transition requires resume')
     if resume and init_from: raise ValueError('resume and init-from are mutually exclusive')
+    cooldown_transition = False
     if output.exists() and not resume: raise FileExistsError('output exists; choose resume or a new run name')
     if resume and not (output/'latest.json').exists(): raise ValueError('no checkpoint to resume')
     data = Corpus(corpus_path); old = Corpus(replay) if replay else None
@@ -329,10 +341,20 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
     if resume:
         state = read_checkpoint(output)
         if state['test_only'] and not allow_test_data: raise ValueError('test-only checkpoint')
+        requested = worker.cfg.to_dict(); committed = state['train_config']
+        requested_without_cooldown = dict(requested, cooldown_start=committed['cooldown_start'])
+        if requested_without_cooldown != committed:
+            raise ValueError('resume config mismatch; use init-from for a new training objective')
+        # A committed cooldown transition may have reached latest.json just before
+        # interruption of the human-readable config mirror. The checkpoint wins.
+        worker.cfg = TrainConfig(**committed)
         worker.load_state_dict(state)
         if start_cooldown:
             if worker.cfg.cooldown_start is not None: raise ValueError('cooldown already configured')
             worker.cfg = replace(worker.cfg, cooldown_start=worker.counters['tokens'])
+            cooldown_transition = True
+        else:
+            cooldown_transition = False
     elif init_from:
         state = read_checkpoint(init_from)
         if state['model_config'] != worker.model.cfg.to_dict(): raise ValueError('parent model config mismatch')
@@ -347,11 +369,16 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
     fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     os.close(fd)
     try:
+        if resume and not start_cooldown:
+            # Recover a crash after checkpoint commit but before config mirror.
+            saved_config_path = output/'config.json'
+            saved_config = json.loads(saved_config_path.read_text()) if saved_config_path.exists() else None
+            checkpoint_config = {'model':worker.model.cfg.to_dict(), 'training':worker.cfg.to_dict()}
+            if saved_config != checkpoint_config:
+                atomic_json(saved_config_path, checkpoint_config)
         if resume:
             reconcile_metrics(output, worker.counters['steps'])
             if on_save: on_save()
-        if start_cooldown:
-            atomic_json(output/'config.json', {'model':worker.model.cfg.to_dict(), 'training':worker.cfg.to_dict()})
         if not resume:
             atomic_json(output/'config.json', config)
             data.tokenizer.save(output/'tokenizer.json')
@@ -359,6 +386,8 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
             if on_save: on_save()
         last_save = time.monotonic(); start_step = worker.counters['steps']; reason = 'step_limit'
         with (output/'metrics.jsonl').open('a', encoding='utf-8') as log:
+            validation = (WindowDataset(data, 'validation', worker.cfg.seq_len)
+                          if not worker.test_only else None)
             while worker.counters['steps'] - start_step < steps:
                 if time.monotonic() - started >= allowance:
                     reason = 'time_or_estimated_budget_limit'; break
@@ -380,6 +409,10 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
                 record['cuda_peak_memory_mib'] = (torch.cuda.max_memory_allocated(worker.device)/1024**2
                                                   if worker.device.type == 'cuda' else None)
                 record['elapsed_seconds'] = time.monotonic() - started
+                if (validation is not None and
+                        record['steps'] % worker.cfg.evaluation_interval_steps == 0):
+                    record['validation_nll'] = evaluate(
+                        worker.model, validation, worker.cfg.evaluation_max_windows)['nll']
                 log.write(json.dumps(record, allow_nan=False) + '\n'); log.flush()
                 save_every_steps = worker.cfg.checkpoint_steps if checkpoint_steps is None else checkpoint_steps
                 save_every_seconds = worker.cfg.checkpoint_seconds if checkpoint_seconds is None else checkpoint_seconds
@@ -387,7 +420,12 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
                     save_checkpoint(worker, output)
                     if on_save: on_save()
                     last_save = time.monotonic()
+        # Commit the transitioned schedule before mirroring it in config.json.
+        # A crash during checkpoint persistence therefore leaves both old records
+        # intact; a crash after the commit can be repaired from the checkpoint.
         save_checkpoint(worker, output)
+        if cooldown_transition:
+            atomic_json(output/'config.json', {'model':worker.model.cfg.to_dict(), 'training':worker.cfg.to_dict()})
         if on_save: on_save()
         report = dict(**worker.counters, stop_reason=reason, elapsed_seconds=time.monotonic() - started,
                       test_only=bool(worker.test_only), device=str(worker.device),

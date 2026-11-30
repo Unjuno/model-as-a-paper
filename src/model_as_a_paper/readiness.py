@@ -45,6 +45,15 @@ def preflight(config, corpus_path, *, replay=None, parent=None, device='cpu',
         WindowDataset(source, 'train', cfg.seq_len)
         if cfg.long_seq_len and cfg.long_seq_len != cfg.seq_len:
             WindowDataset(source, 'train', cfg.long_seq_len)
+    # Software-only fixtures deliberately exercise tiny corpora with explicit
+    # opt-in. Real paper corpora must carry both independent holdout splits.
+    if not corpus.manifest['test_only']:
+        if not any(r['split'] == 'validation' for r in corpus.records):
+            raise ValueError('no papers in validation split; evaluation is required before training')
+        if not any(r['split'] == 'test' for r in corpus.records):
+            raise ValueError('no papers in test split; held-out audit is required before training')
+        WindowDataset(corpus, 'validation', cfg.seq_len)
+        WindowDataset(corpus, 'test', cfg.seq_len)
     if parent is not None:
         state = read_checkpoint(parent)
         if state['model_config'] != model_cfg.to_dict():
@@ -115,7 +124,7 @@ def benchmark(config, corpus_path, *, device='cpu', steps=3, replay=None,
         if worker.device.type == 'cuda': torch.cuda.synchronize(worker.device)
         elapsed = time.monotonic() - start
         observed.append((elapsed, record['tokens'] - (observed[-1][2] if observed else 0), record['tokens']))
-    rate = [tokens/elapsed for elapsed,tokens,_ in observed]
+    rate = [tokens/max(elapsed, 1e-9) for elapsed,tokens,_ in observed]
     return {
         'device': str(worker.device),
         'steps': steps,
