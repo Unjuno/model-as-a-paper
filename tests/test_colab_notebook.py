@@ -1,0 +1,16 @@
+from pathlib import Path
+import json
+import re
+
+
+def test_colab_checkout_cell_can_be_rerun_from_repository_directory():
+    notebook = json.loads((Path(__file__).parents[1] / 'notebooks' / 'train_colab.ipynb').read_text(encoding='utf-8'))
+    code_cells = [cell for cell in notebook['cells'] if cell['cell_type'] == 'code']
+    source = ''.join(code_cells[1]['source'])
+
+    # The previous successful execution changes cwd to ROOT. A rerun must
+    # leave that directory before deleting it, or git inherits a deleted cwd.
+    assert source.index("os.chdir('/content')") < source.index('shutil.rmtree(ROOT)')
+    assert "git(['git','fetch','--depth=1','origin',COMMIT])" in source
+    commit = re.search(r"COMMIT = '([0-9a-f]{40})'", source)
+    assert commit and commit.group(1) == '053546bf1636c96431701ac6453f881c1d217f4c'
