@@ -118,6 +118,7 @@ def test_token_limit_is_not_overshot_and_no_default_fixture_training(tmp_path):
     with pytest.raises(ValueError): train(cfg, d, tmp_path/'bad', steps=1, seconds=120)
     report = train(cfg, d, tmp_path/'run', steps=20, token_limit=100, seconds=120, allow_test_data=True)
     assert report['tokens'] == 100
+    assert report['invocation_limits'] == {'steps': 20, 'token_limit': 100, 'seconds': 120}
 
 
 @pytest.mark.parametrize('budget,rate', [(float('nan'),1), (-1,1), (1,0), (1,float('inf'))])

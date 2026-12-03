@@ -13,7 +13,8 @@
 
 | 設定 | 意味 |
 | --- | --- |
-| `seq_len`, `precision`, `learning_rate`, `MAX_TRAIN_TOKENS`, data revision/split | 学習内容・科学的比較に影響。変更時は別runとして記録 |
+| `seq_len`, `precision`, `learning_rate`, data revision/split | 学習内容・科学的比較に影響。変更時は別runとして記録 |
+| `MAX_TRAIN_TOKENS` | 総処理トークン数の予算上限。学習量として記録する。同じcheckpoint・data・学習configで既存runを続ける場合は上限を引き上げられ、optimizer/scheduler状態を維持してresumeする |
 | `micro_batch_size`, 有効batchを保つ`gradient accumulation` | VRAMと速度に関わる実行効率。演算順の差によりbitwise一致は保証しない |
 | `checkpoint_steps`, `checkpoint_seconds`, `evaluation_interval_steps` | 保存頻度・評価頻度。Drive I/Oや実行時間に関わる |
 

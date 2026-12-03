@@ -428,6 +428,8 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
             atomic_json(output/'config.json', {'model':worker.model.cfg.to_dict(), 'training':worker.cfg.to_dict()})
         if on_save: on_save()
         report = dict(**worker.counters, stop_reason=reason, elapsed_seconds=time.monotonic() - started,
+                      invocation_limits={'steps': steps, 'token_limit': token_limit,
+                                         'seconds': seconds},
                       test_only=bool(worker.test_only), device=str(worker.device),
                       runtime_overrides={'micro_batch_size': micro_batch_size,
                                          'checkpoint_steps': checkpoint_steps,
