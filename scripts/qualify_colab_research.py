@@ -12,6 +12,7 @@ from model_as_a_paper.data import Corpus
 from model_as_a_paper.readiness import preflight
 from model_as_a_paper.training import read_checkpoint, train
 from scripts.colab_checkpoint import verify
+from scripts.colab_paper_data import release_audit
 
 
 def main():
@@ -31,6 +32,7 @@ def main():
     data = Corpus(args.data)
     if data.blocks is None or data.manifest["test_only"]:
         p.error("expected real, frozen research pilot blocks")
+    release_audit(args.data, True)
     parent = verify(args.parent)
     if parent["sha256"] != args.parent_sha256 or parent["tokenizer_hash"] != data.tokenizer.fingerprint:
         p.error("parent checkpoint identity mismatch")
@@ -45,8 +47,11 @@ def main():
         if previous["train_config"] != cfg["training"]:
             p.error("restored training configuration differs")
         before = previous["tokens"]
+        start_step = previous["steps"]
     else:
         before = 0
+        start_step = 0
+    baseline_weights = read_checkpoint(args.output if args.resume else args.parent)["model"]
     audit = preflight(cfg, args.data, parent=args.parent, device="cuda")
     if audit["parameters"] != 44_577_280:
         p.error("model size changed")
@@ -57,14 +62,14 @@ def main():
     after = verify(args.output)
     lines = [json.loads(line) for line in (args.output/"metrics.jsonl").read_text().splitlines()]
     batch = [r for r in lines if r["tokens"] > before]
-    if (len(batch) != args.steps or after["tokens"]-before != sum(r["input_tokens"] for r in batch)
+    if (len(batch) != args.steps or after["steps"] != start_step+args.steps
+            or after["tokens"]-before != sum(r["input_tokens"] for r in batch)
             or not all(math.isfinite(r["loss"]) and math.isfinite(r["gradient_norm"]) for r in batch)):
         raise ValueError("qualification did not complete the requested finite updates")
     new_state = read_checkpoint(args.output)
     if new_state["parent_checkpoint_sha256"] != args.parent_sha256:
         raise ValueError("unexpected parent checkpoint")
-    parent_state = read_checkpoint(args.parent)
-    changed = any(not torch.equal(parent_state["model"][k], v) for k,v in new_state["model"].items())
+    changed = any(not torch.equal(baseline_weights[k], v) for k,v in new_state["model"].items())
     if not changed or not new_state["optimizer"]["state"] or not new_state["cuda_rng"] or not new_state["streams"]:
         raise ValueError("missing optimizer update, CUDA RNG or sampler state")
     report = dict(gpu=torch.cuda.get_device_name(), vram_bytes=torch.cuda.get_device_properties(0).total_memory,
