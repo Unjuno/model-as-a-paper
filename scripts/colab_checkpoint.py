@@ -74,6 +74,76 @@ def snapshot(run, drive_run):
         lock.unlink(missing_ok=True)
 
 
+def _check_expected(metadata, pointer, expected_config, expected_tokenizer, expected_corpora):
+    if metadata['sha256'] != pointer['sha256']:
+        raise ValueError('Drive snapshot checkpoint SHA-256 mismatch')
+    if expected_config is not None and metadata['train_config'] != expected_config:
+        raise ValueError('Drive checkpoint learning config mismatch')
+    if expected_tokenizer is not None and metadata['tokenizer_hash'] != expected_tokenizer:
+        raise ValueError('Drive checkpoint tokenizer mismatch')
+    if expected_corpora is not None and metadata['corpora'] != expected_corpora:
+        raise ValueError('Drive checkpoint corpus mismatch')
+
+
+def _restore_chunked(source, destination, pointer, latest,
+                     expected_config, expected_tokenizer, expected_corpora):
+    filename = latest.get('file')
+    parts = latest.get('parts')
+    if (not isinstance(filename, str) or Path(filename).name != filename or
+            not filename.endswith('.pt') or not isinstance(parts, list) or not parts):
+        raise ValueError('invalid chunked checkpoint manifest')
+    names=[]
+    for part in parts:
+        name=part.get('file') if isinstance(part, dict) else None
+        if (not isinstance(name, str) or Path(name).name != name or name == filename or
+                name in names or type(part.get('bytes')) is not int or part['bytes'] < 0 or
+                not isinstance(part.get('sha256'), str) or len(part['sha256']) != 64):
+            raise ValueError('invalid checkpoint chunk entry')
+        names.append(name)
+
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix='.restore-stage-', dir=destination.parent))
+    try:
+        for item in source.iterdir():
+            if not item.is_file() or item.name in names or item.name == filename:
+                continue
+            temp=staging/(item.name+'.restore.tmp')
+            shutil.copy2(item,temp)
+            if sha256(temp) != sha256(item):
+                raise ValueError(f'restore copy mismatch: {item.name}')
+            os.replace(temp,staging/item.name)
+
+        checkpoint_tmp=staging/(filename+'.restore.tmp')
+        digest=hashlib.sha256(); total=0
+        with checkpoint_tmp.open('wb') as output:
+            for part in parts:
+                chunk=source/part['file']
+                chunk_digest=hashlib.sha256(); chunk_size=0
+                with chunk.open('rb') as input_file:
+                    for block in iter(lambda:input_file.read(1024*1024),b''):
+                        output.write(block); digest.update(block); chunk_digest.update(block)
+                        total+=len(block); chunk_size+=len(block)
+                if chunk_size != part['bytes'] or chunk_digest.hexdigest() != part['sha256']:
+                    raise ValueError(f'checkpoint chunk integrity mismatch: {part["file"]}')
+            output.flush(); os.fsync(output.fileno())
+        if ('bytes' in latest and latest['bytes'] != total) or digest.hexdigest() != latest.get('sha256'):
+            raise ValueError('reassembled checkpoint chunk hash or size mismatch')
+        os.replace(checkpoint_tmp,staging/filename)
+        staged_metadata=verify(staging)
+        _check_expected(staged_metadata,pointer,expected_config,expected_tokenizer,expected_corpora)
+
+        destination.mkdir(parents=True,exist_ok=True)
+        # Publish the checkpoint and metadata first, then latest.json as the local commit marker.
+        for item in staging.iterdir():
+            if item.name == 'latest.json': continue
+            os.replace(item,destination/item.name)
+        os.replace(staging/'latest.json',destination/'latest.json')
+        return verify(destination)
+    finally:
+        if staging.exists(): shutil.rmtree(staging)
+
+
 def restore(drive_run, run, expected_config=None, expected_tokenizer=None, expected_corpora=None):
     drive_run = Path(drive_run)
     pointer = json.loads((drive_run/'committed.json').read_text(encoding='utf-8'))
@@ -81,14 +151,12 @@ def restore(drive_run, run, expected_config=None, expected_tokenizer=None, expec
     if Path(directory).name != directory or not directory.startswith('snapshot-step-'):
         raise ValueError('invalid Drive snapshot pointer')
     source, destination = drive_run/directory, Path(run)
+    latest=json.loads((source/'latest.json').read_text(encoding='utf-8'))
+    if not (source/latest.get('file','')).is_file() and latest.get('parts'):
+        return _restore_chunked(source,destination,pointer,latest,
+                                expected_config,expected_tokenizer,expected_corpora)
     metadata = verify(source)
-    if metadata['sha256'] != pointer['sha256']: raise ValueError('Drive snapshot pointer hash mismatch')
-    if expected_config is not None and metadata['train_config'] != expected_config:
-        raise ValueError('Drive checkpoint learning config mismatch')
-    if expected_tokenizer is not None and metadata['tokenizer_hash'] != expected_tokenizer:
-        raise ValueError('Drive checkpoint tokenizer mismatch')
-    if expected_corpora is not None and metadata['corpora'] != expected_corpora:
-        raise ValueError('Drive checkpoint corpus mismatch')
+    _check_expected(metadata,pointer,expected_config,expected_tokenizer,expected_corpora)
     destination.mkdir(parents=True, exist_ok=True)
     for item in source.iterdir():
         if item.is_file():

@@ -13,7 +13,7 @@ def test_colab_checkout_cell_can_be_rerun_from_repository_directory():
     assert source.index("os.chdir('/content')") < source.index('shutil.rmtree(ROOT)')
     assert "git(['git','fetch','--depth=1','origin',COMMIT])" in source
     commit = re.search(r"COMMIT = '([0-9a-f]{40})'", source)
-    assert commit and commit.group(1) == '053546bf1636c96431701ac6453f881c1d217f4c'
+    assert commit and commit.group(1) == '3e6bd6523224b135c156422dec83f04690a93df0'
 
 
 def test_colab_dataset_audit_exposes_license_version_and_split_provenance():

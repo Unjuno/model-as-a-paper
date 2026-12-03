@@ -27,6 +27,48 @@ def test_drive_snapshot_restore_checks_hash_and_training_identity(tmp_path):
         restore(drive, tmp_path/'wrong', expected_config={'seq_len':32})
 
 
+def test_chunked_drive_checkpoint_restores_with_verified_parts(tmp_path):
+    local = tmp_path/'local'; build_run(local); drive = tmp_path/'drive'
+    expected = snapshot(local, drive)
+    pointer = json.loads((drive/'committed.json').read_text())
+    source = drive/pointer['directory']
+    latest = json.loads((source/'latest.json').read_text())
+    checkpoint = source/latest['file']
+    content = checkpoint.read_bytes()
+    import hashlib
+    parts=[]
+    for i, block in enumerate((content[:len(content)//2],content[len(content)//2:])):
+        name=f'checkpoint.part{i:02d}'; path=source/name; path.write_bytes(block)
+        parts.append({'file':name,'bytes':len(block),'sha256':hashlib.sha256(block).hexdigest()})
+    checkpoint.unlink()
+    latest.update(bytes=len(content),parts=parts)
+    (source/'latest.json').write_text(json.dumps(latest))
+
+    restored = tmp_path/'restored'
+    actual = restore(drive,restored,expected_config={'seq_len':16},expected_tokenizer='tok',
+                     expected_corpora={'new':'corpus','replay':None})
+    assert actual == expected
+    assert verify(restored) == expected
+    assert (restored/latest['file']).read_bytes() == content
+
+
+def test_incomplete_chunked_drive_checkpoint_is_not_adopted(tmp_path):
+    local = tmp_path/'local'; build_run(local); drive = tmp_path/'drive'
+    snapshot(local,drive)
+    pointer=json.loads((drive/'committed.json').read_text())
+    source=drive/pointer['directory']; latest=json.loads((source/'latest.json').read_text())
+    content=(source/latest['file']).read_bytes(); import hashlib
+    name='checkpoint.part00'; (source/name).write_bytes(content[:len(content)//2])
+    latest.update(bytes=len(content),parts=[{'file':name,'bytes':len(content),'sha256':hashlib.sha256(content).hexdigest()}])
+    (source/latest['file']).unlink(); (source/'latest.json').write_text(json.dumps(latest))
+
+    restored=tmp_path/'restored'
+    with pytest.raises(ValueError,match='chunk'):
+        restore(drive,restored)
+    assert not (restored/latest['file']).exists()
+    assert not (restored/'latest.json').exists()
+
+
 def test_incomplete_drive_snapshot_is_never_adopted(tmp_path):
     drive = tmp_path/'drive'; committed = drive/'broken'; committed.mkdir(parents=True)
     (drive/'committed.json').write_text(json.dumps({'directory':'broken','sha256':'bad'}))
