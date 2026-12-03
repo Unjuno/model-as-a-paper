@@ -30,6 +30,8 @@ colab --auth=adc usage
 
 ## 設定
 
+全件評価のセルでは、validationの実際の節見出しと書き出しからも続き生成を行う。同じ箇所の著者本文と4-gram反復率を比較し、書き出しと生成本文はDriveの `paired-validation-*.json` に保存する。
+
 | 設定 | 学習への影響 |
 | --- | --- |
 | データ、Tokenizer、sequence length、学習率、学習率スケジュール、精度、有効バッチトークン数 | 学習条件。変更時は新しいrunとし、親の識別情報を残す |
