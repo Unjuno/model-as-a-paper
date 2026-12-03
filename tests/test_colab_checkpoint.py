@@ -27,6 +27,20 @@ def test_drive_snapshot_restore_checks_hash_and_training_identity(tmp_path):
         restore(drive, tmp_path/'wrong', expected_config={'seq_len':32})
 
 
+def test_initial_drive_reference_survives_later_commits(tmp_path):
+    from shutil import copyfile
+    initial, later, drive = (tmp_path/n for n in ('initial', 'later', 'drive'))
+    build_run(initial, steps=0, tokens=0)
+    build_run(later, steps=10, tokens=100)
+    first = snapshot(initial, drive)
+    copyfile(drive/'committed.json', drive/'initial.json')
+    final = snapshot(later, drive)
+    assert restore(drive, tmp_path/'baseline', pointer_name='initial.json') == first
+    assert restore(drive, tmp_path/'current') == final
+    with pytest.raises(ValueError, match='unknown'):
+        restore(drive, tmp_path/'unknown', pointer_name='../other.json')
+
+
 def test_failed_full_restore_keeps_preexisting_run_and_its_metadata(tmp_path, monkeypatch):
     import shutil
     from scripts import colab_checkpoint

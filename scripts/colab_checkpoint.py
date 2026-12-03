@@ -148,9 +148,12 @@ def _restore_chunked(source, destination, pointer, latest,
         if staging.exists(): shutil.rmtree(staging)
 
 
-def restore(drive_run, run, expected_config=None, expected_tokenizer=None, expected_corpora=None):
+def restore(drive_run, run, expected_config=None, expected_tokenizer=None, expected_corpora=None,
+            *, pointer_name='committed.json'):
     drive_run = Path(drive_run)
-    pointer = json.loads((drive_run/'committed.json').read_text(encoding='utf-8'))
+    if pointer_name not in ('committed.json', 'initial.json'):
+        raise ValueError('unknown Drive checkpoint pointer')
+    pointer = json.loads((drive_run/pointer_name).read_text(encoding='utf-8'))
     directory = pointer['directory']
     if Path(directory).name != directory or not directory.startswith('snapshot-step-'):
         raise ValueError('invalid Drive snapshot pointer')

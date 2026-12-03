@@ -8,8 +8,51 @@ import torch
 
 from model_as_a_paper.data import Corpus
 from model_as_a_paper.readiness import metrics_summary
-from model_as_a_paper.training import TrainConfig, train
+from model_as_a_paper.training import TrainConfig, atomic_json, train
 from scripts.colab_checkpoint import lock, restore, snapshot, verify
+
+
+def training_milestones(start, limit):
+    if start < 0 or limit <= 0:
+        raise ValueError("invalid token range")
+    early = (10_000_000, 50_000_000, 100_000_000)
+    interval = 500_000_000
+    for milestone in early:
+        if start < milestone < limit:
+            yield milestone
+    for milestone in range((start//interval+1)*interval, limit, interval):
+        yield milestone
+    if start < limit:
+        yield limit
+
+
+def observe_checkpoint(local, drive_run):
+    """Save full private continuations and return anonymous aggregates for the notebook."""
+    from model_as_a_paper.cli import load_model
+    from scripts.evaluate_paper_continuations import sample_continuations
+    pointer = json.loads((local/"latest.json").read_text())
+    output = drive_run/("continuations-"+pointer["sha256"]+".json")
+    if output.is_file():
+        report = json.loads(output.read_text(encoding="utf-8"))
+        if report["checkpoint"] != pointer["sha256"]:
+            raise ValueError("saved observations refer to another checkpoint")
+    else:
+        model, tokenizer, state = load_model(local, "cuda")
+        tokens = state["counters"]["tokens"]
+        del state
+        samples = sample_continuations(model, tokenizer)
+        latest_validation = None
+        log = local/"metrics.jsonl"
+        if log.is_file():
+            for line in log.read_text(encoding="utf-8").splitlines():
+                row = json.loads(line)
+                if "validation_nll" in row and row["tokens"] <= tokens:
+                    latest_validation = {k:row[k] for k in ("tokens","validation_nll","validation_windows")}
+        report = dict(checkpoint=pointer["sha256"], tokens=tokens, private_file=output.name,
+                      sampled_validation=latest_validation, samples=samples)
+        atomic_json(output, report)
+    return dict(tokens=report["tokens"], private_file=output.name, validation=report["sampled_validation"],
+                repeated_fourgram_fractions=[s["repeated_fourgram_fraction"] for s in report["samples"]])
 
 
 def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
@@ -37,15 +80,24 @@ def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
         resume = pointer.is_file()
         prior = restore(drive_run, local, **expected) if resume else None
         before = prior["tokens"] if prior else 0
+        initial_pointer = drive_run/"initial.json"
+        if resume and before == 0 and not initial_pointer.exists():
+            atomic_json(initial_pointer, json.loads(pointer.read_text()))
         if before < token_limit:
             last_upload = time.monotonic()
             def publish_if_due():
                 nonlocal last_upload
-                if time.monotonic() - last_upload >= drive_interval:
+                first = not pointer.exists()
+                if first or time.monotonic() - last_upload >= drive_interval:
                     snapshot(local, drive_run)
+                    if first:
+                        atomic_json(initial_pointer, json.loads(pointer.read_text()))
                     last_upload = time.monotonic()
+            remaining = seconds - (time.monotonic()-started)
+            if remaining <= 0:
+                raise TimeoutError("session time budget elapsed during checkpoint verification")
             result = train(config, data, local, steps=step_limit or token_limit-before, token_limit=token_limit,
-                           seconds=seconds, device="cuda", resume=resume, init_from=None if resume else parent,
+                           seconds=remaining, device="cuda", resume=resume, init_from=None if resume else parent,
                            micro_batch_size=microbatch, checkpoint_steps=checkpoint_steps, on_save=publish_if_due)
             saved = snapshot(local, drive_run)
             if saved["tokens"] != result["tokens"] or saved["steps"] != result["steps"]:
@@ -54,7 +106,7 @@ def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
             saved = prior
         stats = metrics_summary(local) if saved["steps"] else {}
         with (local/"metrics.jsonl").open(encoding="utf-8") as f:
-            peak = max((json.loads(line).get("cuda_peak_memory_mib", 0) for line in f if line.strip()), default=0)
+            peak = max(((json.loads(line).get("cuda_peak_memory_mib") or 0) for line in f if line.strip()), default=0)
         elapsed = time.monotonic()-started
         return local, dict(**stats, restored_tokens=before, saved_tokens=saved["tokens"],
                            checkpoint_sha256=saved["sha256"], peak_cuda_memory_mib=peak,
