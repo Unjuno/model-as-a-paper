@@ -61,6 +61,33 @@ def test_colab_pins_dataset_and_generates_privately():
     assert "output = DRIVE_RUN/" in cells[-1] and 'print(samples)' not in cells[-1]
 
 
+def test_persistent_corpora_are_namespaced_by_research_scope(tmp_path, monkeypatch):
+    from scripts import colab_paper_data as data
+
+    work, drive, previous = tmp_path/'work', tmp_path/'drive', tmp_path/'parent'
+    work.mkdir(); drive.mkdir(); previous.mkdir()
+    scope_dir = tmp_path/'scope'
+    scope_dir.mkdir()
+    scope = scope_dir/'research_scope.json'
+    scope.write_text(json.dumps({'index_sha256': 'a'*64}), encoding='utf-8')
+    inventory = tmp_path/'inventory.json'
+    inventory.write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(data, 'ensure_previous', lambda _work: previous)
+    monkeypatch.setattr(data, 'prepare_index', lambda *_args: (inventory, scope))
+    monkeypatch.setattr(data, 'release_audit', lambda _path, _pilot: {})
+
+    pilot = drive/('qualification-corpus-'+'a'*12)
+    full = drive/('training-corpus-'+'a'*12)
+    pilot.mkdir(); (pilot/'manifest.json').write_text('{}', encoding='utf-8')
+    full.mkdir(); (full/'manifest.json').write_text('{}', encoding='utf-8')
+    (full/'research_audit.json').write_text('{}', encoding='utf-8')
+    (drive/'qualification-corpus-v2').mkdir()
+    (drive/'training-corpus').mkdir()
+
+    assert data.ensure_pilot(work, drive) == pilot
+    assert data.ensure_full(work, drive) == full
+
+
 def test_observation_points_resume_at_the_next_distinct_token_target():
     from scripts.colab_research_run import training_milestones
     assert list(training_milestones(0, 20_000_000)) == [10_000_000, 20_000_000]

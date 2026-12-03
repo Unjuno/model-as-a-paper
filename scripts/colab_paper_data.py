@@ -131,19 +131,21 @@ def release_audit(path, pilot):
 
 
 def ensure_pilot(work, drive_data, evidence=None):
-    target=drive_data/"qualification-corpus-v2"
+    previous=ensure_previous(work)
+    inventory,scope=prepare_index(work,previous,evidence)
+    ledger=json.loads(scope.read_text())
+    target=drive_data/("qualification-corpus-"+ledger["index_sha256"][:12])
     if (target/"manifest.json").is_file():
         release_audit(target, True)
         return target
-    previous=ensure_previous(work)
-    inventory,scope=prepare_index(work,previous,evidence)
-    raw=work/"research-pilot-v2"
+    scope_key=ledger["index_sha256"][:12]
+    raw=work/("research-pilot-"+scope_key)
     if not raw.exists():
         run_module("prepare_research_pilot","--inventory",inventory,"--scope",scope,"--previous-corpus",previous,
-                   "--work",work/"pilot-extraction","--output",raw)
-    audit=work/"qualification-audit.json"
+                   "--work",work/("pilot-extraction-"+scope_key),"--output",raw)
+    audit=work/("qualification-audit-"+scope_key+".json")
     run_module("audit_research_pilot","--corpus",raw,"--previous-corpus",previous,"--output",audit)
-    compact=work/"compact-pilot-v2"
+    compact=work/("compact-pilot-"+scope_key)
     if not compact.exists():
         run_module("pack_paper_blocks","--from-pilot",raw,"--output",compact,"--block-tokens",1024*1024)
     shutil.copyfile(audit,compact/"qualification-audit.json")
@@ -154,14 +156,14 @@ def ensure_full(work, drive_data, evidence=None):
     from scripts.census_paper_bodies import census_shard
     from scripts.finalize_research_corpus import finalize
     from scripts.tokenize_research_shards import tokenize
-    target=drive_data/"training-corpus"
+    previous=ensure_previous(work)
+    inventory_file,scope_file=prepare_index(work,previous,evidence)
+    scope=json.loads(scope_file.read_text())
+    target=drive_data/("training-corpus-"+scope["index_sha256"][:12])
     if (target/"manifest.json").is_file() and (target/"research_audit.json").is_file():
         release_audit(target, False)
         return target
-    previous=ensure_previous(work)
-    inventory_file,scope_file=prepare_index(work,previous,evidence)
     inventory=json.loads(inventory_file.read_text())
-    scope=json.loads(scope_file.read_text())
     index=scope_file.parent/scope["index_file"]
     partitions=drive_data/("token-partitions-"+scope["index_sha256"][:12])
     partitions.mkdir(parents=True,exist_ok=True)
