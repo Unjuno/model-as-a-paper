@@ -53,5 +53,15 @@ def test_colab_pins_dataset_and_generates_privately():
     assert 'if not torch.cuda.is_available()' in cells[0]
     assert "'cee894837962fede5612cccf2a4c7cacf49b4c3a'" in cells[3] and 'DATA_REVISION == REVISION' in cells[3]
     assert 'restore(BASE/' in cells[5] and 'PARENT_SHA' in cells[5]
-    assert 'sample_continuations' in cells[-1] and "dest = DRIVE_RUN/" in cells[-1]
-    assert 'print(samples)' not in cells[-1]
+    assert 'observe_checkpoint(RUN, DRIVE_RUN)' in cells[-2]
+    assert 'training_milestones(current, limit)' in cells[-2]
+    assert "pointer_name='initial.json'" in cells[-1]
+    assert "if FINAL_MODEL_SELECTED:" in cells[-1] and "args.append('--include-test')" in cells[-1]
+    assert "output = DRIVE_RUN/" in cells[-1] and 'print(samples)' not in cells[-1]
+
+
+def test_observation_points_resume_at_the_next_distinct_token_target():
+    from scripts.colab_research_run import training_milestones
+    assert list(training_milestones(0, 20_000_000)) == [10_000_000, 20_000_000]
+    assert list(training_milestones(100_000_000, 1_000_000_000)) == [500_000_000, 1_000_000_000]
+    assert list(training_milestones(500_000_000, 500_000_000)) == []
