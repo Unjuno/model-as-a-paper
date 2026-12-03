@@ -63,7 +63,8 @@ def snapshot(run, drive_run):
             os.replace(staging, committed)
             pointer_tmp = drive_run/'.committed.json.tmp'
             with pointer_tmp.open('w', encoding='utf-8') as f:
-                f.write(json.dumps({'directory':committed_name, 'sha256':metadata['sha256']})+'\n')
+                f.write(json.dumps({'directory':committed_name, 'sha256':metadata['sha256'],
+                                    'steps':metadata['steps'], 'tokens':metadata['tokens']})+'\n')
                 f.flush(); os.fsync(f.fileno())
             os.replace(pointer_tmp, drive_run/'committed.json')
             return metadata
@@ -77,6 +78,9 @@ def snapshot(run, drive_run):
 def _check_expected(metadata, pointer, expected_config, expected_tokenizer, expected_corpora):
     if metadata['sha256'] != pointer['sha256']:
         raise ValueError('Drive snapshot checkpoint SHA-256 mismatch')
+    for key in ('steps', 'tokens'):
+        if key in pointer and pointer[key] != metadata[key]:
+            raise ValueError(f'Drive checkpoint {key} counter mismatch')
     if expected_config is not None and metadata['train_config'] != expected_config:
         raise ValueError('Drive checkpoint learning config mismatch')
     if expected_tokenizer is not None and metadata['tokenizer_hash'] != expected_tokenizer:
@@ -157,15 +161,22 @@ def restore(drive_run, run, expected_config=None, expected_tokenizer=None, expec
                                 expected_config,expected_tokenizer,expected_corpora)
     metadata = verify(source)
     _check_expected(metadata,pointer,expected_config,expected_tokenizer,expected_corpora)
-    destination.mkdir(parents=True, exist_ok=True)
-    for item in source.iterdir():
-        if item.is_file():
-            temp = destination/(item.name+'.restore.tmp')
-            shutil.copy2(item, temp)
-            if sha256(temp) != sha256(item): raise ValueError(f'restore copy mismatch: {item.name}')
-            os.replace(temp, destination/item.name)
-    verify(destination)
-    return metadata
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.restore-', dir=destination.parent) as tmp:
+        staged = Path(tmp)
+        for item in source.iterdir():
+            if item.is_file():
+                shutil.copy2(item, staged/item.name)
+                if sha256(staged/item.name) != sha256(item):
+                    raise ValueError(f'restore copy mismatch: {item.name}')
+        if verify(staged) != metadata:
+            raise ValueError('restored checkpoint differs from the committed source')
+        destination.mkdir(parents=True, exist_ok=True)
+        for item in staged.iterdir():
+            if item.name != 'latest.json':
+                os.replace(item, destination/item.name)
+        os.replace(staged/'latest.json', destination/'latest.json')
+    return verify(destination)
 
 
 def lock(drive_run, *, release=False):

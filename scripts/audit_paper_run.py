@@ -22,6 +22,23 @@ def shingles(text):
     }
 
 
+def overlap_scores(records, observed):
+    max_jaccard = 0
+    near_duplicates = pairs = 0
+    for index, a in enumerate(records):
+        left = observed[a["paper_id"]]
+        for b in records[index + 1:]:
+            if a["split"] == b["split"]:
+                continue
+            right = observed[b["paper_id"]]
+            shared = len(left & right)
+            score = shared / max(1, len(left) + len(right) - shared)
+            pairs += 1
+            near_duplicates += score >= .8
+            max_jaccard = max(max_jaccard, score)
+    return pairs, near_duplicates, max_jaccard
+
+
 def audit_corpus(corpus, parquet):
     by_id = {r["paper_id"]: r for r in corpus.records}
     if len(by_id) != len(corpus.records):
@@ -69,19 +86,7 @@ def audit_corpus(corpus, parquet):
         source.close()
     if set(observed) != set(by_id):
         raise ValueError("saved papers missing from source")
-    max_jaccard = 0
-    near_duplicates = pairs = 0
-    for index, a in enumerate(corpus.records):
-        left = observed[a["paper_id"]]
-        for b in corpus.records[index + 1:]:
-            if a["split"] == b["split"]:
-                continue
-            right = observed[b["paper_id"]]
-            shared = len(left & right)
-            score = shared / max(1, len(left) + len(right) - shared)
-            pairs += 1
-            near_duplicates += score >= .8
-            max_jaccard = max(max_jaccard, score)
+    pairs, near_duplicates, max_jaccard = overlap_scores(corpus.records, observed)
     return {
         "corpus_sha256": corpus.fingerprint, "source_parquet_sha256": digest(parquet),
         "source_revisions": sorted({r["source_revision"] for r in corpus.records}),

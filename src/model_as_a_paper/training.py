@@ -140,8 +140,14 @@ class Trainer:
         key = f'{source}:{length}'
         if key not in self.streams:
             data = self.corpus if source == 'new' else self.replay
-            self.streams[key] = StatefulStream(WindowDataset(data, 'train', length),
-                                              self.cfg.seed + length + (1 if source == 'replay' else 0))
+            dataset = WindowDataset(data, 'train', length)
+            seed = self.cfg.seed + length + (1 if source == 'replay' else 0)
+            if data.blocks is not None:
+                from .paper_blocks import BlockStream
+                self.streams[key] = BlockStream(dataset, seed)
+            else:
+                self.streams[key] = StatefulStream(dataset, seed,
+                                                  preserve_targets=data.manifest.get('paper_sampling') == 'complete-targets-v1')
         return self.streams[key]
 
     def step(self, target_tokens=None, new_token_budget=None, micro_batch_size=None):
@@ -157,12 +163,16 @@ class Trainer:
             if new_token_budget is not None and new - self.counters['new_tokens'] >= new_token_budget:
                 break
             source = ('replay' if self.replay is not None and replay < cfg.replay_ratio * (new + replay) else 'new')
-            x, y, sizes = self._stream(source, length).next()
+            stream = self._stream(source, length)
+            x, y, sizes = stream.next()
             active = np.flatnonzero(y != -100)
             take = min(len(active), target - added)
             if source == 'new' and new_token_budget is not None:
                 take = min(take, new_token_budget - (new - self.counters['new_tokens']))
-            y[active[take:]] = -100; sizes[active[take:]] = 0
+            if take < len(active):
+                stream.retain_tail(take)
+                y[active[take:]] = -100
+                sizes[active[take:]] = 0
             examples.append((x, y))
             if len(examples) * length > cfg.max_input_positions_per_update:
                 raise ValueError('too many masked input positions; lower batch_tokens or shorten prompts')
@@ -413,8 +423,11 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
                 record['elapsed_seconds'] = time.monotonic() - started
                 if (validation is not None and
                         record['steps'] % worker.cfg.evaluation_interval_steps == 0):
-                    record['validation_nll'] = evaluate(
-                        worker.model, validation, worker.cfg.evaluation_max_windows)['nll']
+                    selection = 'spread' if data.blocks is not None else 'prefix'
+                    scored = evaluate(worker.model, validation, worker.cfg.evaluation_max_windows, selection=selection)
+                    record['validation_nll'] = scored['nll']
+                    record['validation_window_selection'] = selection
+                    record['validation_windows'] = scored['windows']
                 log.write(json.dumps(record, allow_nan=False) + '\n'); log.flush()
                 save_every_steps = worker.cfg.checkpoint_steps if checkpoint_steps is None else checkpoint_steps
                 save_every_seconds = worker.cfg.checkpoint_seconds if checkpoint_seconds is None else checkpoint_seconds
@@ -445,19 +458,25 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
 
 
 @torch.no_grad()
-def evaluate(model, dataset, max_windows=None):
+def evaluate(model, dataset, max_windows=None, *, batch_size=1, selection='prefix'):
     if not len(dataset): raise ValueError('empty evaluation split; never silently evaluate train instead')
     limit = len(dataset) if max_windows is None else min(len(dataset), max_windows)
     if limit < 1: raise ValueError('positive evaluation limit required')
+    if type(batch_size) is not int or batch_size < 1 or selection not in ('prefix','spread'):
+        raise ValueError('invalid evaluation batch size or selection')
+    indices = (np.linspace(0,len(dataset)-1,limit,dtype=np.int64) if selection=='spread' and limit<len(dataset)
+               else range(limit))
     was_training = model.training; model.eval()
     device = next(model.parameters()).device
     total = content = 0.0; count = nbytes = 0
     try:
-        for i in range(limit):
-            x, y, sizes = dataset[i]
-            x = torch.from_numpy(x)[None].to(device); y = torch.from_numpy(y).to(device)
+        for pos in range(0, limit, batch_size):
+            rows = [dataset[int(i)] for i in indices[pos:pos+batch_size]]
+            x, y, sizes = (np.stack(items) for items in zip(*rows))
+            x = torch.from_numpy(x).to(device); y = torch.from_numpy(y).to(device)
             logits, _ = model(x)
-            losses = F.cross_entropy(logits[0].float(), y, reduction='none', ignore_index=-100)
+            losses = F.cross_entropy(logits.float().reshape(-1,logits.shape[-1]), y.reshape(-1),
+                                     reduction='none', ignore_index=-100).reshape_as(y)
             mask = y != -100; byte_mask = torch.from_numpy(sizes > 0).to(device) & mask
             total += float(losses[mask].sum()); count += int(mask.sum())
             content += float(losses[byte_mask].sum()); nbytes += int(sizes.sum())

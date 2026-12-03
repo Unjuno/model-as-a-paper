@@ -149,6 +149,17 @@ class Corpus:
     def __init__(self, path):
         self.path = Path(path)
         self.manifest = json.loads((self.path/'manifest.json').read_text())
+        self.blocks = None
+        if self.manifest.get('format') == 'map-paper-blocks-v1':
+            from .paper_blocks import PaperBlocks
+            self.fingerprint = digest(self.path/'manifest.json')
+            self.tokenizer = ByteBPE.load(self.path/'tokenizer.json')
+            if (digest(self.path/'tokenizer.json') != self.manifest['files']['tokenizer.json']
+                    or self.tokenizer.fingerprint != self.manifest['tokenizer_hash']):
+                raise ValueError('paper block tokenizer mismatch')
+            self.blocks = PaperBlocks(self.path, self.manifest, self.tokenizer)
+            self.records = self.blocks.records
+            return
         if self.manifest.get('format') != 'map-corpus-v1': raise ValueError('unsupported corpus format')
         required = ('tokens.bin', 'mask.bin', 'bytes.bin', 'records.json', 'tokenizer.json')
         if set(self.manifest['files']) != set(required): raise ValueError('unexpected corpus files')
@@ -181,6 +192,11 @@ class WindowDataset:
     def __init__(self, corpus, split, seq_len):
         if seq_len < 1: raise ValueError('seq_len must be positive')
         self.corpus, self.seq_len = corpus, seq_len
+        self.identity = f'{corpus.fingerprint}:{split}:{seq_len}'
+        if corpus.blocks is not None:
+            from .paper_blocks import PaperIntervals
+            self.windows = PaperIntervals(corpus, split, seq_len)
+            return
         self.windows = []
         for r in corpus.records:
             if r['split'] != split: continue
@@ -189,7 +205,6 @@ class WindowDataset:
             for start in range(r['start'], r['end'] - 1, seq_len):
                 end = min(start + seq_len + 1, r['end'])
                 if corpus.mask[start + 1:end].any(): self.windows.append((start, end))
-        self.identity = f'{corpus.fingerprint}:{split}:{seq_len}'
 
     def __len__(self): return len(self.windows)
 
@@ -198,6 +213,11 @@ class WindowDataset:
         x = np.full(self.seq_len, self.corpus.tokenizer.pad_id, dtype=np.int64)
         y = np.full(self.seq_len, -100, dtype=np.int64)
         sizes = np.zeros(self.seq_len, dtype=np.int64)
+        if self.corpus.blocks is not None:
+            ids = self.corpus.blocks.read(start, end)
+            x[:n], y[:n] = ids[:-1], ids[1:]
+            sizes[:n] = self.corpus.blocks.sizes[ids[1:]]
+            return x, y, sizes
         x[:n] = self.corpus.tokens[start:end-1]
         y[:n] = self.corpus.tokens[start+1:end]
         y[:n][self.corpus.mask[start+1:end] == 0] = -100
@@ -207,27 +227,56 @@ class WindowDataset:
 
 
 class StatefulStream:
-    def __init__(self, dataset, seed):
+    def __init__(self, dataset, seed, *, preserve_targets=False):
         if not len(dataset): raise ValueError('empty training/evaluation split')
         self.dataset = dataset
         self.rng = torch.Generator().manual_seed(seed)
         self.order = torch.randperm(len(dataset), generator=self.rng)
         self.cursor = 0; self.epoch = 0
+        self.preserve_targets = preserve_targets
+        self.pending = None
+        self.current = None
 
     def next(self):
+        if self.pending is not None:
+            i, consumed = self.pending
+            self.pending = None
+            self.current = (i, consumed)
+            x, y, sizes = self.dataset[i]
+            consumed_positions = np.flatnonzero(y != -100)[:consumed]
+            y[consumed_positions] = -100
+            sizes[consumed_positions] = 0
+            return x, y, sizes
         if self.cursor == len(self.order):
             self.order = torch.randperm(len(self.dataset), generator=self.rng)
             self.cursor = 0; self.epoch += 1
         i = int(self.order[self.cursor]); self.cursor += 1
+        self.current = (i, 0)
         return self.dataset[i]
 
+    def retain_tail(self, taken):
+        if self.preserve_targets:
+            i, consumed = self.current
+            self.pending = (i, consumed + taken)
+
     def state_dict(self):
-        return dict(identity=self.dataset.identity, rng=self.rng.get_state(),
-                    order=self.order.clone(), cursor=self.cursor, epoch=self.epoch)
+        state = dict(identity=self.dataset.identity, rng=self.rng.get_state(),
+                     order=self.order.clone(), cursor=self.cursor, epoch=self.epoch)
+        if self.preserve_targets:
+            state['pending_target_window'] = self.pending
+        return state
 
     def load_state_dict(self, state):
         if state['identity'] != self.dataset.identity: raise ValueError('sampler corpus/context changed')
         if not 0 <= state['cursor'] <= len(self.dataset): raise ValueError('bad sampler cursor')
         if sorted(state['order'].tolist()) != list(range(len(self.dataset))): raise ValueError('invalid permutation')
+        if ('pending_target_window' in state) != self.preserve_targets:
+            raise ValueError('sampler target coverage protocol changed')
+        self.pending = state.get('pending_target_window')
+        if self.pending is not None:
+            i, consumed = self.pending
+            if (not 0 <= i < len(self.dataset) or not 0 < consumed < int((self.dataset[i][1] != -100).sum())
+                    or state['cursor'] == 0 or int(state['order'][state['cursor']-1]) != i):
+                raise ValueError('invalid pending target window')
         self.rng.set_state(state['rng']); self.order = state['order'].clone()
         self.cursor = state['cursor']; self.epoch = state['epoch']

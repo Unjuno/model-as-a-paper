@@ -10,7 +10,7 @@ import torch
 
 from model_as_a_paper.cli import load_model
 from model_as_a_paper.data import Corpus, WindowDataset
-from model_as_a_paper.training import evaluate, generate
+from model_as_a_paper.training import collect_holdouts, evaluate, generate, protect_holdouts
 
 
 PROMPTS = (
@@ -35,7 +35,7 @@ class PaperWindows:
         return self.dataset[self.start + index]
 
 
-def score_split(model, corpus, split, seq_len):
+def score_split(model, corpus, split, seq_len, batch_size=1):
     dataset = WindowDataset(corpus, split, seq_len)
     papers = []
     cursor = 0
@@ -45,7 +45,7 @@ def score_split(model, corpus, split, seq_len):
         start = cursor
         while cursor < len(dataset) and dataset.windows[cursor][0] < record["end"]:
             cursor += 1
-        result = evaluate(model, PaperWindows(dataset, start, cursor, record["paper_id"]))
+        result = evaluate(model, PaperWindows(dataset, start, cursor, record["paper_id"]), batch_size=batch_size)
         if result["targets"] != record["end"] - record["start"] - 1:
             raise ValueError("held-out target coverage mismatch")
         papers.append(dict(paper_id=record["paper_id"], **result))
@@ -82,18 +82,24 @@ def sample_continuations(model, tokenizer):
     return rows
 
 
-def compare_checkpoint(path, corpus, device, splits):
+def compare_checkpoint(path, corpus, device, splits, batch_size=1, parent_corpus=None, fixed_length=None):
     model, tokenizer, state = load_model(path, device)
-    if (state["corpora"]["new"] != corpus.fingerprint
-            or tokenizer.fingerprint != corpus.tokenizer.fingerprint):
-        raise ValueError("checkpoint and evaluation corpus differ")
-    seq_len = state["train_config"]["seq_len"]
+    if tokenizer.fingerprint != corpus.tokenizer.fingerprint:
+        raise ValueError("checkpoint and evaluation tokenizer differ")
+    if state["corpora"]["new"] != corpus.fingerprint:
+        if (parent_corpus is None or parent_corpus.fingerprint != state["corpora"]["new"]
+                or state["corpora"]["replay"] is not None or state.get("parent_checkpoint_sha256")):
+            raise ValueError("cross-corpus baseline requires the verified original scratch training corpus")
+        protect_holdouts(parent_corpus, collect_holdouts(corpus))
+    seq_len = fixed_length or state["train_config"]["seq_len"]
+    if not 0 < seq_len <= model.cfg.max_seq_len:
+        raise ValueError("fixed evaluation context exceeds the model context")
     report = {"sha256": state["_sha256"], "counters": state["counters"],
               "seq_len": seq_len, "parameters": model.parameter_count()}
     del state
     report["continuations"] = sample_continuations(model, tokenizer)
     for split in splits:
-        report[split] = score_split(model, corpus, split, seq_len)
+        report[split] = score_split(model, corpus, split, seq_len, batch_size)
     return report
 
 
@@ -105,6 +111,9 @@ def main():
     parser.add_argument("--threads", type=int, default=6)
     parser.add_argument("--include-test", action="store_true",
                         help="open the held-out test split for a final comparison")
+    parser.add_argument("--earlier-training-corpus", type=Path, help="verify old train IDs before a cross-corpus comparison")
+    parser.add_argument("--seq-len", type=int, help="use the same fixed evaluation length for both checkpoints")
+    parser.add_argument("--batch-size", type=int, default=1)
     args = parser.parse_args()
     torch.set_num_threads(args.threads)
     corpus = Corpus(args.corpus)
@@ -114,8 +123,11 @@ def main():
               "device": args.device, "torch": str(torch.__version__), "dtype": "float32",
               "mode": "continuation without a question separator", "max_new_tokens": 192}
     splits = ("validation", "test") if args.include_test else ("validation",)
+    parent = Corpus(args.earlier_training_corpus) if args.earlier_training_corpus else None
+    report["evaluation_batch_size"] = args.batch_size
     for label in ("earlier", "later"):
-        report[label] = compare_checkpoint(getattr(args, label), corpus, args.device, splits)
+        report[label] = compare_checkpoint(getattr(args, label), corpus, args.device, splits, args.batch_size,
+                                           parent if label == "earlier" else None, args.seq_len)
     if report["earlier"]["seq_len"] != report["later"]["seq_len"]:
         raise ValueError("checkpoints were scored with different context lengths")
     args.output.parent.mkdir(parents=True, exist_ok=True)

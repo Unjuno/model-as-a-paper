@@ -1,0 +1,85 @@
+import hashlib
+import json
+
+import pytest
+
+
+def test_tokenization_keeps_provenance_and_reviews_ambiguous_sources(tmp_path):
+    pa=pytest.importorskip("pyarrow")
+    pytest.importorskip("duckdb")
+    import pyarrow.parquet as pq
+    from scripts.inventory_paper_text import sha256
+    from scripts.tokenize_research_shards import tokenize
+    from model_as_a_paper.tokenizer import ByteBPE
+    raw,work=tmp_path/"raw",tmp_path/"work"
+    raw.mkdir(); work.mkdir()
+    name="train-00000-of-00001.parquet"
+    text=(r"\begin{document}\section{Methods}"+"\n"
+          +" ".join("Measurement number "+str(i)+" was compared in this experiment." for i in range(350))
+          +r"\end{document}")
+    rows=[dict(paper_id="p"+str(i),text=text+str(i),resolution=m,license="fixture") for i,m in
+          enumerate(["single","fallback","single"])]
+    pq.write_table(pa.Table.from_pylist(rows),raw/name)
+    index=tmp_path/"research.parquet"
+    use=[dict(paper_id=r["paper_id"],group_id="group:"+r["paper_id"],split="train",
+              text_sha256=hashlib.sha256(r["text"].encode()).hexdigest(),license="fixture",
+              basis="fixture",shard=name) for r in rows[:2]]
+    pq.write_table(pa.Table.from_pylist(use),index)
+    tok=ByteBPE(capacity=300);tok_path=tmp_path/"tok.json";tok.save(tok_path)
+    entry=dict(file=name,upstream_bytes=(raw/name).stat().st_size,upstream_sha256=sha256(raw/name))
+    scope=dict(source="fixture",revision="1"*40,index_sha256=sha256(index))
+    job=(entry,scope,index,tok_path,raw,work)
+    result=tokenize(job)
+    assert result["candidate_papers"]==2 and result["quality"]=={"screened":1,"review_concatenated_files":1}
+    assert result["target_tokens"]["train"]==len(tok.encode(rows[0]["text"]))+1
+    assert tokenize(job)==result
+    record=pq.read_table(work/name.removesuffix(".parquet")/"records.parquet").to_pylist()[0]
+    assert record["source_sha256"]==use[0]["text_sha256"] and record["research_basis"]=="fixture"
+
+
+def test_finalizer_quarantines_verified_near_copy_across_splits(tmp_path, monkeypatch):
+    pa=pytest.importorskip("pyarrow")
+    pytest.importorskip("duckdb")
+    import pyarrow.parquet as pq
+    from model_as_a_paper.data import Corpus
+    from scripts.finalize_research_corpus import finalize
+    from scripts.inventory_paper_text import sha256, write_json
+    from scripts.tokenize_research_shards import tokenize
+    from test_training import build
+    parent=Corpus(build(tmp_path))
+    raw,work=tmp_path/"inputs",tmp_path/"partitions"
+    raw.mkdir();work.mkdir()
+    name="train-00000-of-00001.parquet"
+    def body(topic):
+        return (r"\begin{document}\section{Analysis}"+"\n"
+                +" ".join(f"{topic}{i} {topic}lemma {topic}sample {topic}bound" for i in range(400))
+                +r"\end{document}")
+    similar=body("orbit")
+    bodies=[body("graph"), body("algebra"), body("spacetime"), similar, similar.replace("orbit37 ", "changed ")]
+    splits=["train","validation","test","train","test"]
+    source=[dict(paper_id=str(i), text=t, resolution="single", license="fixture") for i,t in enumerate(bodies)]
+    pq.write_table(pa.Table.from_pylist(source),raw/name)
+    rows=[dict(paper_id=str(i),group_id=f"group:{i}",split=splits[i],shard=name,
+               text_sha256=hashlib.sha256(t.encode()).hexdigest(),basis="fixture",license="fixture")
+          for i,t in enumerate(bodies)]
+    index=tmp_path/"index.parquet";pq.write_table(pa.Table.from_pylist(rows),index)
+    entry=dict(file=name,upstream_bytes=(raw/name).stat().st_size,upstream_sha256=sha256(raw/name))
+    scope=dict(source="fixture",revision="b"*40,index_sha256=sha256(index))
+    receipt=tokenize((entry,scope,index,parent.path/"tokenizer.json",raw,work))
+    write_json(work/"partitions.json", dict(revision=scope["revision"],index_sha256=scope["index_sha256"],
+               tokenizer_sha256=parent.tokenizer.fingerprint,scope_sha256="fixture",partitions=[receipt]))
+    from scripts import finalize_research_corpus as finalizer
+    def interrupt(path, data):
+        if path.name == "research_audit.json":
+            raise OSError("injected audit write failure")
+        write_json(path, data)
+    with monkeypatch.context() as m:
+        m.setattr(finalizer, "write_json", interrupt)
+        with pytest.raises(OSError, match="injected audit write failure"):
+            finalize(work, parent.path, tmp_path/"full", 5000)
+    assert not (tmp_path/"full").exists()
+    report=finalize(work,parent.path,tmp_path/"full",5000)
+    assert report["split_counts"]==dict(train=1,validation=1,test=1)
+    assert report["near_duplicate_pair_matches"]==1
+    assert report["quarantined"]=={"near_duplicate_across_splits":2}
+    assert Corpus(tmp_path/"full").manifest["test_only"]

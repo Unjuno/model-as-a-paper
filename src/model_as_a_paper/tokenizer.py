@@ -94,7 +94,11 @@ class ByteBPE:
 
     def encode(self, text):
         result = []
+        cache = {}
         for piece in pieces(text):
+            if piece in cache:
+                result.extend(cache[piece])
+                continue
             word = tuple(piece)
             while len(word) > 1:
                 choices = ((self.ranks[p], p) for p in zip(word, word[1:]) if p in self.ranks)
@@ -102,6 +106,8 @@ class ByteBPE:
                 if selected is None: break
                 rank, pair = selected
                 word = self._merge(word, pair, 260 + rank)
+            if len(cache) < 32768:
+                cache[piece] = word
             result.extend(word)
         return result
 

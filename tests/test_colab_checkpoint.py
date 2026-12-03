@@ -27,6 +27,32 @@ def test_drive_snapshot_restore_checks_hash_and_training_identity(tmp_path):
         restore(drive, tmp_path/'wrong', expected_config={'seq_len':32})
 
 
+def test_failed_full_restore_keeps_preexisting_run_and_its_metadata(tmp_path, monkeypatch):
+    import shutil
+    from scripts import colab_checkpoint
+    old, new, drive = (tmp_path/x for x in ('old','new','drive'))
+    build_run(old)
+    build_run(new, steps=7, tokens=70)
+    (old/'metrics.jsonl').write_text('old log')
+    (new/'metrics.jsonl').write_text('new log')
+    snapshot(new, drive)
+    expected = verify(old)
+    copy = shutil.copy2
+    def fail_on_model(src, dst):
+        if src.suffix == '.pt':
+            raise OSError('injected restore disconnect')
+        return copy(src, dst)
+    original_iter = type(old).iterdir
+    def ordered(path):
+        return iter(sorted(original_iter(path), key=lambda f: f.suffix == '.pt'))
+    monkeypatch.setattr(type(old), 'iterdir', ordered)
+    monkeypatch.setattr(colab_checkpoint.shutil, 'copy2', fail_on_model)
+    with pytest.raises(OSError, match='disconnect'):
+        restore(drive, old)
+    assert verify(old) == expected
+    assert (old/'metrics.jsonl').read_text() == 'old log'
+
+
 def test_chunked_drive_checkpoint_restores_with_verified_parts(tmp_path):
     local = tmp_path/'local'; build_run(local); drive = tmp_path/'drive'
     expected = snapshot(local, drive)

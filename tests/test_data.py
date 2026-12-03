@@ -5,6 +5,32 @@ from model_as_a_paper.tokenizer import ByteBPE
 from model_as_a_paper.data import prepare, Corpus, WindowDataset, StatefulStream
 
 
+def test_partial_research_windows_resume_without_skipping_or_repeating_targets():
+    import numpy as np
+    class Windows:
+        identity = "fixed-papers:train:4"
+        def __len__(self):
+            return 3
+        def __getitem__(self, i):
+            y = np.arange(i * 4, (i + 1) * 4)
+            return y.copy(), y, np.ones(4, dtype=int)
+    data = Windows()
+    stream = StatefulStream(data, 17, preserve_targets=True)
+    seen = []
+    for step in range(6):
+        _, y, _ = stream.next()
+        labels = y[y != -100]
+        seen.extend(labels[:2].tolist())
+        if len(labels) > 2:
+            stream.retain_tail(2)
+        if step == 2:
+            saved = stream.state_dict()
+            stream = StatefulStream(data, 17, preserve_targets=True)
+            stream.load_state_dict(saved)
+    assert sorted(seen) == list(range(12))
+    assert stream.pending is None and stream.cursor == 3
+
+
 def rows(n=15):
     return [dict(paper_id=f'TEST-{i}', group_id=f'family-{i}', version='fixture',
                  license='TEST-ONLY', source_kind='test_fixture',

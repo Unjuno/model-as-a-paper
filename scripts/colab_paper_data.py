@@ -1,0 +1,184 @@
+"""Resumable paper-data preparation for a Colab work directory and mounted Drive."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+from model_as_a_paper.data import Corpus
+from scripts.inventory_paper_text import sha256, write_json
+
+
+REVISION = "cee894837962fede5612cccf2a4c7cacf49b4c3a"
+
+
+def install_file(source, target, expected):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file() and target.stat().st_size == source.stat().st_size and sha256(target) == expected:
+        return
+    tmp=target.with_name(target.name+".part-"+uuid.uuid4().hex)
+    try:
+        with source.open("rb") as src, tmp.open("xb") as dest:
+            shutil.copyfileobj(src,dest,length=4*1024**2)
+            dest.flush()
+            os.fsync(dest.fileno())
+        if sha256(tmp)!=expected:
+            raise ValueError(f"Drive copy checksum mismatch for {target.name}")
+        os.replace(tmp,target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def publish_corpus(source, target, extra=()):
+    """Publish only after every declared block and requested sidecar is verified."""
+    data=Corpus(source)
+    if data.blocks is None:
+        raise ValueError("expected compact paper blocks")
+    plan=dict(data.manifest["files"])
+    plan.update({"blocks/"+b["file"]:b["sha256"] for b in data.manifest["blocks"]})
+    plan.update({n:sha256(source/n) for n in extra})
+    plan["manifest.json"]=data.fingerprint
+    def matches_target():
+        return all((target/name).is_file() and sha256(target/name) == h for name,h in plan.items())
+    if target.exists():
+        if matches_target():
+            return target
+        raise ValueError("Drive corpus directory has a different or damaged release")
+    staging=target.parent/("."+target.name+".assembling-"+data.fingerprint[:16])
+    for name,expected in plan.items():
+        install_file(source/name,staging/name,expected)
+    try:
+        os.rename(staging,target)
+    except OSError:
+        if not matches_target():
+            raise
+    return target
+
+
+def run_module(name,*args):
+    subprocess.run([sys.executable,"-m","scripts."+name,*map(str,args)],check=True)
+
+
+def prepare_index(work, previous, evidence=None):
+    inventory=work/"catalog"/REVISION/"inventory.json"
+    if not inventory.is_file():
+        run_module("inventory_paper_text","--revision",REVISION,"--output",work/"catalog")
+    plan=work/"all-papers"/"paper_split.json"
+    if not plan.is_file():
+        run_module("plan_paper_corpus","--inventory",inventory,"--output",plan.parent,"--previous-corpus",previous)
+    evidence_hash = sha256(evidence) if evidence else None
+    scope=work/("research-scope-" + (evidence_hash or "cc"))/"research_scope.json"
+    if not scope.is_file():
+        args = ["--evidence", evidence] if evidence else []
+        run_module("research_paper_rights","--inventory",inventory,"--plan",plan,"--output",scope.parent,*args)
+    ledger = json.loads(scope.read_text())
+    if (ledger["revision"] != REVISION or ledger["evidence_sha256"] != evidence_hash
+            or sha256(scope.parent/ledger["index_file"]) != ledger["index_sha256"]):
+        raise ValueError("research ledger identity mismatch")
+    return inventory,scope
+
+
+def ensure_previous(work):
+    previous=work/"tokenizer-source"
+    if not previous.exists():
+        run_module("setup_training","--source","sample","--revision",REVISION,"--output",previous)
+    data=Corpus(previous)
+    rows = sorted((r["paper_id"], r["group_id"], r["source_sha256"], r["split"]) for r in data.records)
+    split_digest = hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+    if (data.tokenizer.fingerprint!="302a77d4e808f1a5f5bf98730dcb7a0f4886649bdfa7af05d0f8632082c358ee"
+            or split_digest != "33875877e4b111fa32c78d2b102b11e016fb616f449c59945e9ee2375b8c320b"):
+        raise ValueError("historical tokenizer or paper split differs from the retained parent")
+    return previous
+
+
+def release_audit(path, pilot):
+    data = Corpus(path)
+    sidecar = "qualification-audit.json" if pilot else "research_audit.json"
+    report = json.loads((path/sidecar).read_text(encoding="utf-8"))
+    identity = data.manifest["input_sha256"] if pilot else data.fingerprint
+    if (data.blocks is None or data.manifest["test_only"] or report["revision"] != REVISION
+            or report["corpus_sha256"] != identity or report["split_counts"] != data.manifest["split_counts"]
+            or (pilot and (report["shards_consulted"] != 50 or report["pairs_with_jaccard_at_least_0_8"]))):
+        raise ValueError("corpus audit does not describe this research release")
+    data.require_holdouts()
+    return report
+
+
+def ensure_pilot(work, drive_data, evidence=None):
+    target=drive_data/"qualification-corpus"
+    if (target/"manifest.json").is_file():
+        release_audit(target, True)
+        return target
+    previous=ensure_previous(work)
+    inventory,scope=prepare_index(work,previous,evidence)
+    raw=work/"research-pilot"
+    if not raw.exists():
+        run_module("prepare_research_pilot","--inventory",inventory,"--scope",scope,"--previous-corpus",previous,
+                   "--work",work/"pilot-extraction","--output",raw)
+    audit=work/"qualification-audit.json"
+    run_module("audit_research_pilot","--corpus",raw,"--previous-corpus",previous,"--output",audit)
+    compact=work/"compact-pilot"
+    if not compact.exists():
+        run_module("pack_paper_blocks","--from-pilot",raw,"--output",compact,"--block-tokens",1024*1024)
+    shutil.copyfile(audit,compact/"qualification-audit.json")
+    return publish_corpus(compact,target,extra=("qualification-audit.json",))
+
+
+def ensure_full(work, drive_data, evidence=None):
+    from scripts.census_paper_bodies import census_shard
+    from scripts.finalize_research_corpus import finalize
+    from scripts.tokenize_research_shards import tokenize
+    target=drive_data/"training-corpus"
+    if (target/"manifest.json").is_file() and (target/"research_audit.json").is_file():
+        release_audit(target, False)
+        return target
+    previous=ensure_previous(work)
+    inventory_file,scope_file=prepare_index(work,previous,evidence)
+    inventory=json.loads(inventory_file.read_text())
+    scope=json.loads(scope_file.read_text())
+    index=scope_file.parent/scope["index_file"]
+    partitions=drive_data/("token-partitions-"+scope["index_sha256"][:12])
+    partitions.mkdir(parents=True,exist_ok=True)
+    receipts=[]
+    tokenizer_hash = Corpus(previous).tokenizer.fingerprint
+    for entry in inventory["shards"]:
+        name=entry["file"]
+        part=partitions/Path(name).stem
+        if (part/"receipt.json").is_file():
+            r=json.loads((part/"receipt.json").read_text())
+            census = json.loads((part/"body-census.json").read_text())
+            if (r["identity"] != [entry["upstream_sha256"],scope["index_sha256"],tokenizer_hash,"body-screen-v1"]
+                    or not all(sha256(part/k)==h for k,h in r["files"].items())
+                    or census["source_sha256"] != entry["upstream_sha256"] or census["revision"] != REVISION
+                    or census["row_stats_sha256"] != sha256(part/"body-stats.parquet")):
+                raise ValueError(f"persistent partition differs for {name}")
+        else:
+            # At most one compressed source shard is needed in local scratch.
+            with tempfile.TemporaryDirectory(dir=work) as tmp:
+                scratch=Path(tmp)
+                census_dir=scratch/"census"
+                census_dir.mkdir()
+                census=census_shard(entry,REVISION,scratch,census_dir)
+                r=tokenize((entry,scope,index,previous/"tokenizer.json",scratch,scratch))
+                local=scratch/Path(name).stem
+                for fn,h in r["files"].items():
+                    install_file(local/fn,part/fn,h)
+                install_file(census_dir/name,part/"body-stats.parquet",census["row_stats_sha256"])
+                install_file(census_dir/Path(name).with_suffix(".json"),part/"body-census.json",
+                             sha256(census_dir/Path(name).with_suffix(".json")))
+                install_file(local/"receipt.json",part/"receipt.json",sha256(local/"receipt.json"))
+        receipts.append(r)
+        print(f"Verified source partitions {len(receipts)} / {len(inventory['shards'])}",flush=True)
+    if sum(r["candidate_papers"] for r in receipts)!=scope["candidate_papers"]:
+        raise ValueError("full research-use population coverage mismatch")
+    write_json(partitions/"partitions.json",dict(revision=REVISION,index_sha256=scope["index_sha256"],
+               scope_sha256=sha256(scope_file),tokenizer_sha256=tokenizer_hash,partitions=receipts))
+    # Assemble immutable blocks on the persistent volume, so the local VM
+    # only needs one source shard and its working token partition at a time.
+    finalize(partitions,previous,target,8*1024**2)
+    release_audit(target, False)
+    return target
