@@ -70,20 +70,27 @@ def run_module(name,*args):
     subprocess.run([sys.executable,"-m","scripts."+name,*map(str,args)],check=True)
 
 
-def prepare_index(work, previous, evidence=None):
+def prepare_index(work, previous, evidence=None, exception_profile=None):
     inventory=work/"catalog"/REVISION/"inventory.json"
     if not inventory.is_file():
         run_module("inventory_paper_text","--revision",REVISION,"--output",work/"catalog")
     plan=work/"all-papers"/"paper_split.json"
     if not plan.is_file():
         run_module("plan_paper_corpus","--inventory",inventory,"--output",plan.parent,"--previous-corpus",previous)
+    if exception_profile is None:
+        exception_profile=Path(__file__).resolve().parents[1]/"configs"/"research_scope"/"japan_30_4_candidate.json"
+    exception_hash=sha256(exception_profile)
     evidence_hash = sha256(evidence) if evidence else None
-    scope=work/("research-scope-" + (evidence_hash or "cc"))/"research_scope.json"
+    scope_key=hashlib.sha256(json.dumps(dict(evidence=evidence_hash,exception=exception_hash),
+                                        sort_keys=True,separators=(",",":")).encode()).hexdigest()[:16]
+    scope=work/("research-scope-"+scope_key)/"research_scope.json"
     if not scope.is_file():
         args = ["--evidence", evidence] if evidence else []
-        run_module("research_paper_rights","--inventory",inventory,"--plan",plan,"--output",scope.parent,*args)
+        run_module("research_paper_rights","--inventory",inventory,"--plan",plan,"--output",scope.parent,
+                   "--exception-profile",exception_profile,*args)
     ledger = json.loads(scope.read_text())
     if (ledger["revision"] != REVISION or ledger["evidence_sha256"] != evidence_hash
+            or ledger["exception_profile_sha256"] != exception_hash
             or sha256(scope.parent/ledger["index_file"]) != ledger["index_sha256"]):
         raise ValueError("research ledger identity mismatch")
     return inventory,scope
@@ -112,6 +119,13 @@ def release_audit(path, pilot):
             or (pilot and (report.get("body_gate") != "private-pilot-v2" or report["shards_consulted"] != 50
                            or report["pairs_with_jaccard_at_least_0_8"] or report["historical_near_duplicates"]))):
         raise ValueError("corpus audit does not describe this research release")
+    if not pilot:
+        basis_counts = report.get("research_basis_counts", {})
+        observed = {r["research_basis_status"] for r in data.records}
+        if (sum(basis_counts.values()) != len(data.records) or not observed
+                or not observed.issubset(basis_counts)
+                or any(r["research_basis_status"] not in basis_counts for r in data.records)):
+            raise ValueError("corpus audit omits or miscounts research-use basis statuses")
     data.require_holdouts()
     return report
 

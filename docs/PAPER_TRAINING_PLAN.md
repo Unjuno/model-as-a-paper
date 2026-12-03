@@ -32,9 +32,9 @@
 
 全50シャードから各4本を抽出した権利審査前のtrain全体調査では、200本の実測が8,085,890予測トークン、全2,559,808本への層別推定が100,170,191,270トークン（標準誤差6,841,184,462）だった。
 
-研究利用根拠が確認できた候補から、旧216本を除き、同じ50シャードの各trainから4本、validationとtestから各1本を固定抽出した。本学習と同じ本文検査と節の確認を通った270本はtrain 184本・7,914,256予測トークン、validation 41本・1,490,875、test 45本・1,862,283。全50シャードが含まれる。異なるsplitの17,669組で英数字5-gram Jaccardの最大は0.08425、0.8以上は0組。旧コーパスとのsplit横断21,388組でも0.8以上は0組だった。固定Tokenizerでパックしたブロック、索引、監査、manifestの合計は23,181,532バイト。
+全件候補台帳から旧216本を除き、同じ50シャードの各trainから4本、validationとtestから各1本を固定抽出した。本学習と同じ本文検査と節の確認を通った270本はtrain 184本・7,914,256予測トークン、validation 41本・1,490,875、test 45本・1,862,283。全50シャードが含まれる。異なるsplitの17,669組で英数字5-gram Jaccardの最大は0.08425、0.8以上は0組。旧コーパスとのsplit横断21,388組でも0.8以上は0組だった。固定Tokenizerでパックしたブロック、索引、監査、manifestの合計は23,181,532バイト。この標本は本文処理の動作確認用で、30条の4候補を法的に確定したものではない。
 
-この少量抽出の採否を同じ利用根拠がある母集団へ層別に拡張した推定は26,315,713,532予測トークン（標準誤差2,080,707,972）。抽出200本中の本文検査で外れた16本はゼロとして計算した。全件の本文・近重複審査後に正確な値を記録する。上記2推定は母集団が異なる。
+以前のCC等の限定候補だけに対する層別推定は26,315,713,532予測トークン（標準誤差2,080,707,972）だった。現在は全件を候補とするため、この値を全体量として使わない。権利根拠を問わず本文量を推定した100,170,191,270トークン（標準誤差6,841,184,462）も本文品質・重複除外後の確定値ではない。全件の本文・近重複審査後に採用トークン数を記録する。
 
 ### 全50シャードを代表する少量データでの実測
 
@@ -78,7 +78,13 @@
 | arXiv非独占配布許諾 | 1,734,444 | arXivへの配布許諾を記録し、第三者による研究利用の根拠を別に確認 |
 | 記載なし | 424,782 | 権利者の個別許諾、他の公開版・適用法上の根拠を論文別に確認 |
 
-CC表示・CC0の695,078行を私的な非商用研究の候補とした。重複整理後の本文候補は692,178本で、train 623,266、validation 34,504、test 34,408。残る2,161,149行も全件台帳に保持する。個別許諾または適用例外が確認できた場合には、論文ID、本文SHA-256、根拠資料、法域、用途を記録して追加できる。旧CC BY 4.0・CC0だけの527,257本という数は旧条件の比較値である。研究目的という表示だけで個々の利用根拠は確定しない。訓練段階と出力を第三者と共有する段階では検討する行為が異なる。[CCのAIに関するFAQ](https://creativecommons.org/faq/#artificial-intelligence-and-cc-licenses)・[CC BY-NC-ND 4.0 原文](https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode.en)・[arXivの許諾原文](https://arxiv.org/licenses/nonexclusive-distrib/1.0/license.html)・[文化庁の整理](https://www.bunka.go.jp/seisaku/chosakuken/aiandcopyright.html)
+現行の日本法候補台帳は、重複整理後2,844,004本（train 2,559,808、validation 141,959、test 142,237）。内訳は明示ライセンス等695,078行、30条の4候補2,161,149行である。旧公共領域表示1,923行もこの候補区分に含む。30条の4候補として台帳に入れたことは、各論文の適用を法的に確定したという意味ではない。以前の限定条件で得たCC等の候補692,178本（train 623,266、validation 34,504、test 34,408）は比較値として保持する。ライセンス条件と出典情報はレコード単位で残し、学習後の重み・生成例は私有Driveに限る。[CCのAIに関するFAQ](https://creativecommons.org/faq/#artificial-intelligence-and-cc-licenses)・[CC BY-NC-ND 4.0 原文](https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode.en)・[arXivの許諾原文](https://arxiv.org/licenses/nonexclusive-distrib/1.0/license.html)・[文化庁の整理](https://www.bunka.go.jp/seisaku/chosakuken/aiandcopyright.html)
+
+### 日本法の例外候補と未確定事項
+
+文化庁の現行説明は、AI開発のための情報解析に著作物を収集・複製して学習する行為を、著作権法30条の4の対象例としている。一方、特定作品の創作的表現を出力させる意図がある場合、享受目的が併存する場合、また情報解析用データベースの市場を不当に害する場合などは同条の対象外となり得る。最終判断は法域・利用目的・対象著作物・具体的な利用態様に依存する。[文化庁「AIと著作権」](https://www.bunka.go.jp/seisaku/chosakuken/aiandcopyright.html)・[文化庁 FAQ](https://www.bunka.go.jp/seisaku/bunka_gyosei/kibankyoka/faq/index.html)・[著作権法30条の4に関する文化庁資料](https://www.bunka.go.jp/seisaku/chosakuken/pdf/94097701_02.pdf)
+
+ユーザーは今回の非商用・非公開研究について日本法を前提にする意向を示した。このため、全2,856,227行を引き続き監査候補に含め、CC表示や明示許諾の有無だけで母集団から機械的に落とさない。著作権法30条の4は一般的なAI学習の根拠候補だが、全件一律の許諾を意味しない。本計画の目的は特定論文・著者の表現を再現することではなく、広範な論文本文から論文ジャンルの続きを生成する能力を調べることである。一方、実際の取得・処理場所、情報解析目的と享受目的の併存、出力の記憶・類似性、権利者の市場への不当な影響、オプトアウトは個別に確認する。これらを確認するまでは、非CCの行は「日本法30条の4候補」として明示ライセンス・個別許諾とは別に管理し、確定済みの権利根拠と誤記しない。学習開始時に採用根拠と条件を固定し、出力の類似性を監査する。
 
 ## 再現コマンド
 
@@ -89,7 +95,7 @@ python -m pip install -e '.[hub,inventory,test]'
 REV=cee894837962fede5612cccf2a4c7cacf49b4c3a
 python -m scripts.inventory_paper_text --revision "$REV" --output artifacts/paper-text
 python -m scripts.plan_paper_corpus --inventory "artifacts/paper-text/$REV/inventory.json" --previous-corpus "$CORPUS" --output artifacts/full-split
-python -m scripts.research_paper_rights --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --output artifacts/research-scope
+python -m scripts.research_paper_rights --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --output artifacts/research-scope --exception-profile configs/research_scope/japan_30_4_candidate.json
 python -m scripts.census_paper_bodies --inventory "artifacts/paper-text/$REV/inventory.json" --scratch "$SCRATCH" --output artifacts/body-census
 python -m scripts.measure_paper_budget --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --tokenizer "$CORPUS/tokenizer.json" --output artifacts/token-survey
 python -m scripts.prepare_research_pilot --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope/research_scope.json --previous-corpus "$CORPUS" --work artifacts/pilot-extraction --output artifacts/research-pilot

@@ -39,6 +39,7 @@ def test_colab_dataset_audit_exposes_license_version_and_split_provenance():
     source = '\n'.join(code_cells())
     assert "record['kind'] == 'paper'" in source
     assert "licenses[record['license']]" in source and "record['research_basis']" in source
+    assert "record['research_basis_status']" in source and "rights_basis_status" in source
     assert "record.get('version')" in source and 'version_unknown' in source
     assert "groups[record['group_id']].add(record['split'])" in source
     assert "record['source_file'].startswith('paper_text/')" in source

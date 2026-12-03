@@ -59,6 +59,27 @@ def test_all_shard_split_groups_versions_duplicates_and_prior_exposure(tmp_path)
         with_grant = build(inventory, tmp_path / "out" / "paper_split.json", tmp_path / "reviewed", evidence)
         assert with_grant["candidate_papers"] == 200
         assert with_grant["rows_awaiting_basis"] == 0
+        exception_profile = tmp_path / "japan-30-4.json"
+        exception_profile.write_text(json.dumps(dict(
+            basis="japan-copyright-act-30-4-candidate", jurisdiction="Japan",
+            scope="private-noncommercial-research", status="candidate",
+            reference="https://www.bunka.go.jp/seisaku/chosakuken/aiandcopyright.html",
+            purpose="broad paper-genre generation research; not targeted reproduction of a source work",
+            conditions_to_verify=["non-enjoyment purpose", "no unfair market harm"],
+            decision_note="candidate, not a conclusion that the exception applies to every paper",
+        )))
+        with_exception = build(inventory, tmp_path / "out" / "paper_split.json",
+                               tmp_path / "japan-candidates", exception_profile_file=exception_profile)
+        assert with_exception["candidate_papers"] == 200
+        assert with_exception["rows_with_statutory_exception_candidate"] == 1
+        assert with_exception["rows_awaiting_basis"] == 0
+        jp_index = (tmp_path / "japan-candidates" / with_exception["index_file"]).as_posix()
+        assert db.execute(f"SELECT basis, basis_status, jurisdiction FROM read_parquet('{jp_index}') "
+                          "WHERE paper_id='unlicensed'").fetchone() == (
+            "japan-copyright-act-30-4-candidate", "statutory-exception-candidate", "Japan")
+        assert db.execute(f"SELECT basis, basis_status FROM read_parquet('{jp_index}') "
+                          "WHERE paper_id='2401.00000'").fetchone() == (
+            "cc-by-4.0", "explicit-license")
         receipts[0]["projection_sha256"] = "0" * 64
         altered = json.loads(inventory.read_text())
         altered["shards"] = receipts

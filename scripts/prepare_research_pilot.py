@@ -62,7 +62,8 @@ def extract_shard(entry, inventory_dir, scope, index, output, scratch, per_train
         db.read_parquet(str(projection), file_row_number=True).create_view("projection")
         db.read_parquet(str(index)).create_view("reviewed")
         chosen = db.execute("""
-            SELECT p.file_row_number, r.paper_id, r.text_sha256, r.group_id, r.split, r.basis, r.license
+            SELECT p.file_row_number, r.paper_id, r.text_sha256, r.group_id, r.split,
+                   r.basis, r.basis_status, r.reference, r.jurisdiction, r.conditions, r.license
             FROM reviewed r JOIN projection p USING(paper_id, text_sha256)
             WHERE r.shard=? AND r.previous_split IS NULL AND r.basis IS NOT NULL
             QUALIFY row_number() OVER (PARTITION BY r.split ORDER BY sha256('gpu-pilot-17:' || r.paper_id))
@@ -81,7 +82,8 @@ def extract_shard(entry, inventory_dir, scope, index, output, scratch, per_train
         ends = list(accumulate(parquet.metadata.row_group(i).num_rows for i in range(parquet.num_row_groups)))
         current = -1
         with staged.open("w", encoding="utf-8", newline="\n") as dest:
-            for offset, pid, digest, group_id, split, basis, license_url in chosen:
+            for (offset, pid, digest, group_id, split, basis, basis_status,
+                 rights_reference, rights_jurisdiction, license_conditions, license_url) in chosen:
                 group = bisect_right(ends, offset)
                 if current != group:
                     table = parquet.read_row_group(group, columns=["paper_id", "text", "license", "title", "resolution"])
@@ -99,6 +101,8 @@ def extract_shard(entry, inventory_dir, scope, index, output, scratch, per_train
                 record = dict(**row, kind="paper", text=body, source_repo=scope["source"],
                               source_revision=scope["revision"], source_file=source_name,
                               source_sha256=digest, version=None, research_basis=basis,
+                              research_basis_status=basis_status, rights_reference=rights_reference,
+                              rights_jurisdiction=rights_jurisdiction, license_conditions=license_conditions,
                               group_id=group_id.removeprefix("group:"), planned_split=split)
                 dest.write(json.dumps(record, ensure_ascii=False) + "\n")
                 counts[split] += 1

@@ -21,6 +21,8 @@ RECORD_SCHEMA = pa.schema([
     ("paper_id", pa.string()), ("group_id", pa.string()), ("version", pa.string()),
     ("source_sha256", pa.string()), ("license", pa.string()), ("source_repo", pa.string()),
     ("source_revision", pa.string()), ("source_file", pa.string()), ("research_basis", pa.string()),
+    ("research_basis_status", pa.string()), ("rights_reference", pa.string()),
+    ("rights_jurisdiction", pa.string()), ("license_conditions", pa.string()),
     ("kind", pa.string()), ("split", pa.string()), ("start", pa.int64()), ("end", pa.int64()),
 ])
 
@@ -49,9 +51,15 @@ def pack(papers, tokenizer, dest, block_tokens, provenance, *, test_only=False):
             with pq.ParquetWriter(staged/"records.parquet", RECORD_SCHEMA, compression="zstd") as writer:
                 for r, ids in papers:
                     if (r.get("source_kind") == "test_fixture" and not test_only
-                            or r["kind"] != "paper" or not r.get("research_basis") or r["split"] not in counts
+                            or r["kind"] != "paper" or not r.get("research_basis")
+                            or r.get("research_basis_status") not in {
+                                "explicit-license", "individual-evidence", "paper-specific-exception",
+                                "statutory-exception-candidate",
+                            }
+                            or not r.get("rights_jurisdiction") or not r.get("license_conditions")
+                            or r["split"] not in counts
                             or len(ids)<2 or ids[0]!=tokenizer.bos_id or ids[-1]!=tokenizer.eos_id):
-                        raise ValueError("invalid paper or research scope")
+                        raise ValueError("invalid paper or missing auditable rights basis")
                     if np.max(ids) >= len(tokenizer.tokens) or np.min(ids) < 0:
                         raise ValueError("invalid token in paper block")
                     if sink is None or (current and current+len(ids)>block_tokens):

@@ -120,8 +120,13 @@ def finalize(work, prior_path, output, block_tokens):
         staged=Path(tmp)/"corpus"
         manifest=pack(documents(),parent.tokenizer,staged,block_tokens,provenance,
                       test_only=parent.manifest["test_only"])
+        basis_counts = dict(db.execute(
+            "SELECT research_basis_status, count(*) FROM read_parquet(?) GROUP BY research_basis_status",
+            [str(staged/"records.parquet")],
+        ).fetchall())
         result=dict(**material, revision=report["revision"], scope_sha256=report["scope_sha256"],
                     corpus_sha256=sha256(staged/"manifest.json"), split_counts=manifest["split_counts"],
+                    research_basis_counts=basis_counts,
                     stored_token_bytes=2*manifest["tokens"], candidate_pairs_verified=checked,
                     near_duplicate_pair_matches=matched, quarantined=dict(Counter(excluded.values())),
                     screening="64 one-permutation minwise bins, 16 bands; nominated pairs verified with hashed word five-gram Jaccard >= 0.8",

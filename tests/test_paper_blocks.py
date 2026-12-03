@@ -22,7 +22,8 @@ def make_corpus(tmp_path):
         row = dict(paper_id=str(i), group_id=f"group:{i}", split=split, kind="paper",
                    source_sha256=hashlib.sha256(text.encode()).hexdigest(), source_kind="test_fixture",
                    version="fixture", license="fixture", source_repo="fixture", source_revision="fixture",
-                   source_file="fixture", research_basis="fixture")
+                   source_file="fixture", research_basis="fixture", research_basis_status="explicit-license",
+                   rights_jurisdiction="fixture", license_conditions="fixture")
         rows.append((row,ids))
     output = tmp_path/"blocks"
     pack(rows, tok, output, 40, "fixture", test_only=True)

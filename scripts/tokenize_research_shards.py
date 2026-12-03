@@ -57,7 +57,8 @@ def tokenize(job):
     with duckdb.connect() as db:
         db.read_parquet(str(index)).create_view("scope")
         plan = {r[0]: r[1:] for r in db.execute(
-            "SELECT paper_id, group_id, split, text_sha256, basis, license FROM scope WHERE shard=?", [name]
+            "SELECT paper_id, group_id, split, text_sha256, basis, basis_status, reference, jurisdiction, "
+            "conditions, license FROM scope WHERE shard=?", [name]
         ).fetchall()}
     counts, targets, body_bytes = Counter(), Counter(), Counter()
     total = 0
@@ -72,7 +73,7 @@ def tokenize(job):
                 for i,pid in enumerate(batch.column(0).to_pylist()):
                     if pid not in plan:
                         continue
-                    group, split, expected, basis, license_url = plan.pop(pid)
+                    group, split, expected, basis, basis_status, rights_reference, rights_jurisdiction, conditions, license_url = plan.pop(pid)
                     body = batch.column(1)[i].as_py()
                     raw = body.encode("utf-8")
                     if batch.column(2)[i].as_py()!=license_url or hashlib.sha256(raw).hexdigest()!=expected:
@@ -93,7 +94,10 @@ def tokenize(job):
                     counts[quality] += 1
                     body_bytes[quality] += len(raw)
                     metadata.append(dict(paper_id=pid, group_id=group, split=split, source_sha256=expected,
-                                         license=license_url, research_basis=basis, source_repo=scope["source"],
+                                         license=license_url, research_basis=basis,
+                                         research_basis_status=basis_status, rights_reference=rights_reference,
+                                         rights_jurisdiction=rights_jurisdiction, license_conditions=conditions,
+                                         source_repo=scope["source"],
                                          source_revision=scope["revision"], source_file=f"paper_text/{name}",
                                          kind="paper", version=None, start=pos, end=total, quality=quality,
                                          body_bytes=len(raw), characters=len(body), distinct_word_grams=ngrams, bands=keys))

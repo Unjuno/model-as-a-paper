@@ -45,7 +45,8 @@ def test_tokenization_keeps_provenance_and_reviews_ambiguous_sources(tmp_path):
     index=tmp_path/"research.parquet"
     use=[dict(paper_id=r["paper_id"],group_id="group:"+r["paper_id"],split="train",
               text_sha256=hashlib.sha256(r["text"].encode()).hexdigest(),license="fixture",
-              basis="fixture",shard=name) for r in rows[:2]]
+              basis="fixture",basis_status="explicit-license",reference="fixture grant",
+              jurisdiction="fixture",conditions="fixture conditions",shard=name) for r in rows[:2]]
     pq.write_table(pa.Table.from_pylist(use),index)
     tok=ByteBPE(capacity=300);tok_path=tmp_path/"tok.json";tok.save(tok_path)
     entry=dict(file=name,upstream_bytes=(raw/name).stat().st_size,upstream_sha256=sha256(raw/name))
@@ -57,6 +58,7 @@ def test_tokenization_keeps_provenance_and_reviews_ambiguous_sources(tmp_path):
     assert tokenize(job)==result
     record=pq.read_table(work/name.removesuffix(".parquet")/"records.parquet").to_pylist()[0]
     assert record["source_sha256"]==use[0]["text_sha256"] and record["research_basis"]=="fixture"
+    assert record["research_basis_status"]=="explicit-license" and record["rights_reference"]=="fixture grant"
 
 
 def test_finalizer_quarantines_verified_near_copy_across_splits(tmp_path, monkeypatch):
@@ -82,7 +84,8 @@ def test_finalizer_quarantines_verified_near_copy_across_splits(tmp_path, monkey
     source=[dict(paper_id=str(i), text=t, resolution="single", license="fixture") for i,t in enumerate(bodies)]
     pq.write_table(pa.Table.from_pylist(source),raw/name)
     rows=[dict(paper_id=str(i),group_id=f"group:{i}",split=splits[i],shard=name,
-               text_sha256=hashlib.sha256(t.encode()).hexdigest(),basis="fixture",license="fixture")
+               text_sha256=hashlib.sha256(t.encode()).hexdigest(),basis="fixture",basis_status="explicit-license",
+               reference="fixture grant",jurisdiction="fixture",conditions="fixture conditions",license="fixture")
           for i,t in enumerate(bodies)]
     index=tmp_path/"index.parquet";pq.write_table(pa.Table.from_pylist(rows),index)
     entry=dict(file=name,upstream_bytes=(raw/name).stat().st_size,upstream_sha256=sha256(raw/name))
@@ -104,4 +107,5 @@ def test_finalizer_quarantines_verified_near_copy_across_splits(tmp_path, monkey
     assert report["split_counts"]==dict(train=1,validation=1,test=1)
     assert report["near_duplicate_pair_matches"]==1
     assert report["quarantined"]=={"near_duplicate_across_splits":2}
+    assert report["research_basis_counts"]=={"explicit-license":3}
     assert Corpus(tmp_path/"full").manifest["test_only"]
