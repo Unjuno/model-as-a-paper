@@ -1,40 +1,57 @@
 from pathlib import Path
+import ast
 import json
+import os
 import re
+import subprocess
+import tempfile
 
 
-def test_colab_checkout_cell_can_be_rerun_from_repository_directory():
-    notebook = json.loads((Path(__file__).parents[1] / 'notebooks' / 'train_colab.ipynb').read_text(encoding='utf-8'))
-    code_cells = [cell for cell in notebook['cells'] if cell['cell_type'] == 'code']
-    source = ''.join(code_cells[1]['source'])
+def code_cells():
+    path = Path(__file__).parents[1] / 'notebooks' / 'train_colab.ipynb'
+    return [''.join(c['source']) for c in json.loads(path.read_text(encoding='utf-8'))['cells']
+            if c['cell_type'] == 'code']
 
-    # The previous successful execution changes cwd to ROOT. A rerun must
-    # leave that directory before deleting it, or git inherits a deleted cwd.
-    assert source.index("os.chdir('/content')") < source.index('shutil.rmtree(ROOT)')
-    assert "git(['git','fetch','--depth=1','origin',COMMIT])" in source
-    commit = re.search(r"COMMIT = '([0-9a-f]{40})'", source)
-    assert commit and commit.group(1) == 'f73c3b846e380b5d7cd840693b84590cb49777b2'
+
+def test_colab_checkout_cell_can_be_rerun_from_repository_directory(tmp_path):
+    source = code_cells()[1]
+    commit = re.search(r"COMMIT = '([0-9a-f]{40})'", source).group(1)
+    remote = tmp_path/'remote'
+    subprocess.run(['git', 'init', '-q', str(remote)], check=True)
+    subprocess.run(['git', '-C', str(remote), '-c', 'user.name=test', '-c', 'user.email=test@localhost',
+                    'commit', '-q', '--allow-empty', '-m', 'fixture'], check=True)
+    desired = subprocess.check_output(['git', '-C', str(remote), 'rev-parse', 'HEAD'], text=True).strip()
+    import pathlib
+    namespace = dict(pathlib=pathlib, os=os, subprocess=subprocess, tempfile=tempfile)
+    source = source.replace("'https://github.com/Unjuno/model-as-a-paper.git'", repr(str(remote)))
+    source = source.replace("'/content'", repr(str(tmp_path))).replace(commit, desired)
+    current = Path.cwd()
+    try:
+        exec(source, namespace)
+        assert Path.cwd() == namespace['ROOT']
+        exec(source, namespace)
+        assert Path.cwd() == namespace['ROOT']
+    finally:
+        os.chdir(current)
 
 
 def test_colab_dataset_audit_exposes_license_version_and_split_provenance():
-    notebook = json.loads((Path(__file__).parents[1] / 'notebooks' / 'train_colab.ipynb').read_text(encoding='utf-8'))
-    code_cells = [cell for cell in notebook['cells'] if cell['cell_type'] == 'code']
-    source = ''.join(code_cells[4]['source'])
-
+    source = '\n'.join(code_cells())
     assert "record['kind'] == 'paper'" in source
-    assert 'license_counts' in source
-    assert "record.get('version')" in source and 'version_warnings' in source
-    assert 'paper_splits' in source and 'group_splits' in source
-    assert 'additional_rows_same_paper_id' in source
+    assert "licenses[record['license']]" in source and "record['research_basis']" in source
+    assert "record.get('version')" in source and 'version_unknown' in source
+    assert "groups[record['group_id']].add(record['split'])" in source
+    assert "record['source_file'].startswith('paper_text/')" in source
+    assert source.index('ensure_pilot(WORK') < source.index('smoke(10)') < source.index('smoke(20)')
+    assert source.index('smoke(20)') < source.index('ensure_full(WORK') < source.index('run_session(cfg, FULL')
 
 
-def test_colab_pins_dataset_and_uses_a_paper_continuation():
-    import ast
-    notebook = json.loads((Path(__file__).parents[1] / 'notebooks' / 'train_colab.ipynb').read_text(encoding='utf-8'))
-    cells = [''.join(c['source']) for c in notebook['cells'] if c['cell_type'] == 'code']
+def test_colab_pins_dataset_and_generates_privately():
+    cells = code_cells()
     for cell in cells:
         ast.parse(cell)
-    assert "'--revision',DATA_REVISION" in cells[4]
-    assert "'cee894837962fede5612cccf2a4c7cacf49b4c3a'" in cells[4]
-    assert "'--continuation'" in cells[-1]
-    assert cells[-2].index('lock(DRIVE_RUN)') < cells[-2].index('restore(DRIVE_RUN, RUN, **expected)')
+    assert 'if not torch.cuda.is_available()' in cells[0]
+    assert "'cee894837962fede5612cccf2a4c7cacf49b4c3a'" in cells[3] and 'DATA_REVISION == REVISION' in cells[3]
+    assert 'restore(BASE/' in cells[5] and 'PARENT_SHA' in cells[5]
+    assert 'sample_continuations' in cells[-1] and "dest = DRIVE_RUN/" in cells[-1]
+    assert 'print(samples)' not in cells[-1]

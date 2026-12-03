@@ -1,21 +1,22 @@
-# Google Colab Pro 実行手順
+# Google Colab ProでMAP-44Mを学習する
 
-1. GitHub上の`notebooks/train_colab.ipynb`をColabで開きます。GoogleアカウントへのサインインとDriveアクセス許可が求められたら、Colabの画面で完了してください。
-2. `ランタイム → ランタイムのタイプを変更 → GPU`を選び、Notebookを上から実行します。最初のセルはGPU、VRAM、CUDA、PyTorchとBF16対応を確認し、GPUがなければ止まります。
-3. Notebookは固定commitを取得し、依存を導入してDriveをmountします。`/content`を一時作業領域、`MyDrive/MAP44M/`を永続保存先にします。
-4. `secemp9/arxiv-complete`のsample subsetから最大256論文を取得します。`paper_text`相当の本文とLaTeX構造だけを読み、`license`がCC BY 4.0/CC0の記録だけを選別します。論文単位でtrain/validation/testを分け、Tokenizerはtrain splitだけから作ります。データカードはライセンスが論文ごとに異なり、データセット全体のCC0指定は論文に適用されないと明記しています。Notebookのフィルタを確認しても、利用権判断は別途必要です。
-5. モデルparameter count、各splitの非空性、Tokenizer/corpus hashesを監査します。評価集合が空なら学習前に失敗します。
-6. 10-stepのGPU benchで実測損失、tokens/sec、VRAM peakを表示し、さらに10-stepの更新・保存再開smokeを行います。GPUメモリ不足の場合は、microbatchを下げ、同じ有効batch token数を保つようgradient accumulationを増やします。
-7. 本学習はtoken上限と実行時間上限を持ちます。ローカルにcheckpointを確定し、既定15分ごとと実行終了時にDriveへsnapshotを作成し、SHA-256確認後に一時フォルダを確定し、`committed.json`を原子的に差し替えます。前snapshotは新しいpointerが確定するまで残ります。checkpointにはmodel、optimizer、LR schedule設定、Python/Torch/CUDA RNG、sampler cursor/permutation、scaler状態とtoken countersを含みます。
-8. ランタイム切断後はNotebookを再接続し、上から実行します。同じsource・Tokenizer・splitを再構成し、commit済みDrive checkpointのhashとdata/config identityを検証してから`resume`します。コピー途中で切断したsnapshotはpointerに載らず採用されません。
+1. [学習NotebookをColabで開く](https://colab.research.google.com/github/Unjuno/model-as-a-paper/blob/feat/trainable-map44m/notebooks/train_colab.ipynb)。研究用のGoogleアカウントで「ランタイム → ランタイムのタイプを変更 → GPU」を選び、セルを上から実行する。最初に実機のGPU、VRAM、CUDA、PyTorch、ネイティブBF16を表示する。CUDAを利用できる場合だけ学習が進む。
+2. NotebookがGitの固定コミットを取得し、ColabのCUDA版PyTorchを使って依存を導入する。Driveマウントを承認する。作業領域は `/content`、保存先は `MyDrive/MAP44M/paper-text-cee89483`。研究中の重み・生成例・本文は個人のマイドライブに置く。
+3. 全50シャードの `paper_text` から固定した小規模分割を準備する。初回は全件索引の取得に時間がかかる。利用根拠、版の欠損、論文単位の分割、同一本文と類似本文、Tokenizerを監査する。固定済みの旧Tokenizerは旧trainのみで構築した。親モデルの復元元は `MyDrive/MAP44M/run-001`。別の研究者がゼロから始める場合は初期化セルの `INITIALIZATION = 'from-scratch'` を選ぶ。
+4. 10回GPUで更新してDriveに保存し、新規のローカルディレクトリに復元して通算20回まで更新する。有限損失、再開前後の処理量、ピークGPUメモリ、更新時とDrive込みの速度を表示する。
+5. 全件準備セルで全50シャードの本文と配布元SHA-256を照合する。非商用研究に利用可能な論文を選び、内容検査と類似判定の結果を保存する。原資料とPDFは取得しない。Driveに準備済みのコーパスがあれば使う。追加の個別許諾や適用例外を確認した場合は、根拠ファイルのパスを `EVIDENCE` に指定する。データとrunの保存先は根拠ファイルのハッシュごとに分かれる。
+6. 本学習の既定目標は採用trainの次トークン予測対象を1巡すること。各Colabセッションは既定6時間を上限に保存して終了する。最大トークン数を指定した場合は先に達した上限で終了する。再接続後は同じ設定で上から実行する。新しいrunの処理量は親モデルの1,000万トークンと別に記録する。
+7. 固定した要旨・導入・方法・考察の続き生成と反復率を最後のセルで確認する。生成本文はDriveの `continuations-*.json` に保存される。validationでモデルを比較し、選択後に全testを使う。
 
-## 設定の意味
+## 設定
 
-| 設定 | 意味 |
+| 設定 | 学習への影響 |
 | --- | --- |
-| `seq_len`, `precision`, `learning_rate`, data revision/split | 学習内容・科学的比較に影響。変更時は別runとして記録 |
-| `MAX_TRAIN_TOKENS` | 総処理トークン数の予算上限。学習量として記録する。同じcheckpoint・data・学習configで既存runを続ける場合は上限を引き上げられ、optimizer/scheduler状態を維持してresumeする |
-| `micro_batch_size`, 有効batchを保つ`gradient accumulation` | VRAMと速度に関わる実行効率。演算順の差によりbitwise一致は保証しない |
-| `checkpoint_steps`, `checkpoint_seconds`, `evaluation_interval_steps` | 保存頻度・評価頻度。Drive I/Oや実行時間に関わる |
+| データ、Tokenizer、sequence length、学習率、学習率スケジュール、精度、有効バッチトークン数 | 学習条件。変更時は新しいrunとし、親の識別情報を残す |
+| 最大トークン数 | そのrunの累積学習量に対する上限。継続時に引き上げられる |
+| microbatchとgradient accumulation | 有効バッチと文脈長を一定にしてVRAMと速度を調整する。演算順による数値差はあり得る |
+| checkpoint・評価間隔、Drive転送間隔、1回の最大実行時間 | 保存・観測と運転の条件。評価間隔は比較プロトコルとしてrunに固定している |
 
-モデルの固有パラメータ数は44,577,280。216本の既存実験ではColabのTesla T4で25更新・10万トークンの保存点から2,442更新・1,000万トークンまで実際に学習した。全評価区間の損失、生成の反復、全50シャードの本学習計画を別途記録した。新しい環境での速度・割当・Drive転送時間はそのセッションで計測する。[全コーパスの計画と監査](PAPER_TRAINING_PLAN.md)
+Driveには重み、Adam、学習率を決める設定と処理量、Python・Torch・CUDAのRNG、samplerとバッチ途中の読取位置、FP16 scalerを保存する。確定済み世代をSHA-256で検証し、全データが揃った時点で `committed.json` を更新する。実行中はrun単位のwriter lockを保持する。強制切断で残ったlockは、同名runが他のColabセッションで停止していることを確認した後で解除する。
+
+全件の索引、検証済みトークン区画、最終ブロックと保存世代にDrive容量が必要になる。元の50シャードは圧縮70.27 GB。初回の本体準備は1シャードずつ処理できる。準備中に切断された場合は、確定済み区画のハッシュを検証して続ける。全件の学習には複数のColabセッションが必要になる。[データ利用の判断・規模・評価結果](PAPER_TRAINING_PLAN.md)
