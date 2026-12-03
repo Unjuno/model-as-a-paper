@@ -14,6 +14,10 @@ def build_run(path, steps=3, tokens=30):
     name = 'step-000000003-deadbeef.pt'
     digest = hashlib.sha256((path/name).read_bytes()).hexdigest()
     (path/'latest.json').write_text(json.dumps({'file':name, 'sha256':digest}))
+    (path/'config.json').write_text(json.dumps({'training': {'seq_len': 16}}))
+    (path/'tokenizer.json').write_text('{"tokenizer_hash":"tok"}')
+    if steps:
+        (path/'metrics.jsonl').write_text(json.dumps({'steps': steps, 'tokens': tokens})+'\n')
 
 
 def test_drive_snapshot_restore_checks_hash_and_training_identity(tmp_path):
@@ -39,6 +43,44 @@ def test_initial_drive_reference_survives_later_commits(tmp_path):
     assert restore(drive, tmp_path/'current') == final
     with pytest.raises(ValueError, match='unknown'):
         restore(drive, tmp_path/'unknown', pointer_name='../other.json')
+
+
+@pytest.mark.parametrize('damage', ['delete', 'truncate'])
+def test_restore_rejects_damaged_committed_metrics_before_adopting_weights(tmp_path, damage):
+    source, drive, restored = (tmp_path/name for name in ('source', 'drive', 'restored'))
+    build_run(source)
+    (source/'metrics.jsonl').write_text('{"steps":3,"loss":1.5}\n')
+    snapshot(source, drive)
+    pointer = json.loads((drive/'committed.json').read_text())
+    committed_log = drive/pointer['directory']/'metrics.jsonl'
+    if damage == 'delete':
+        committed_log.unlink()
+    else:
+        committed_log.write_bytes(b'{}\n')
+    with pytest.raises(ValueError, match='metrics.jsonl'):
+        restore(drive, restored)
+    assert not (restored/'latest.json').exists()
+
+
+def test_corrupt_log_copy_cannot_replace_previous_drive_pointer(tmp_path, monkeypatch):
+    import shutil
+    source, drive = tmp_path/'source', tmp_path/'drive'
+    build_run(source)
+    (source/'metrics.jsonl').write_text('{"steps":3}\n')
+    snapshot(source, drive)
+    previous = (drive/'committed.json').read_bytes()
+    copy = shutil.copy2
+
+    def corrupt_log(src, dst):
+        result = copy(src, dst)
+        if src.name == 'metrics.jsonl':
+            dst.write_bytes(b'')
+        return result
+
+    monkeypatch.setattr(shutil, 'copy2', corrupt_log)
+    with pytest.raises(ValueError, match='metrics.jsonl'):
+        snapshot(source, drive)
+    assert (drive/'committed.json').read_bytes() == previous
 
 
 def test_failed_full_restore_keeps_preexisting_run_and_its_metadata(tmp_path, monkeypatch):
@@ -67,10 +109,14 @@ def test_failed_full_restore_keeps_preexisting_run_and_its_metadata(tmp_path, mo
     assert (old/'metrics.jsonl').read_text() == 'old log'
 
 
-def test_chunked_drive_checkpoint_restores_with_verified_parts(tmp_path):
+@pytest.mark.parametrize('legacy', [False, True])
+def test_chunked_drive_checkpoint_restores_with_verified_parts(tmp_path, legacy):
     local = tmp_path/'local'; build_run(local); drive = tmp_path/'drive'
     expected = snapshot(local, drive)
     pointer = json.loads((drive/'committed.json').read_text())
+    if legacy:
+        del pointer['sidecars']
+        (drive/'committed.json').write_text(json.dumps(pointer))
     source = drive/pointer['directory']
     latest = json.loads((source/'latest.json').read_text())
     checkpoint = source/latest['file']

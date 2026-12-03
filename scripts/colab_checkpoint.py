@@ -9,12 +9,30 @@ import tempfile
 import uuid
 
 
+SIDECARS = ('config.json', 'tokenizer.json', 'metrics.jsonl', 'last_run.json')
+
+
 def sha256(path):
     h = hashlib.sha256()
     with Path(path).open('rb') as f:
         for block in iter(lambda: f.read(1024 * 1024), b''):
             h.update(block)
     return h.hexdigest()
+
+
+def _check_sidecars(path, expected, steps):
+    required = {'config.json', 'tokenizer.json'}
+    if steps:
+        required.add('metrics.jsonl')
+    if not isinstance(expected, dict) or set(expected).difference(SIDECARS):
+        raise ValueError('invalid Drive snapshot file list')
+    for name in SIDECARS:
+        file = path/name
+        if name not in expected:
+            if name in required or file.exists():
+                raise ValueError(f'Drive snapshot file list differs for {name}')
+        elif not file.is_file() or sha256(file) != expected[name]:
+            raise ValueError(f'Drive snapshot checksum mismatch for {name}')
 
 
 def verify(run):
@@ -49,12 +67,10 @@ def snapshot(run, drive_run):
         os.close(fd); fd = None
         staging = Path(tempfile.mkdtemp(prefix='.snapshot-', dir=drive_run))
         try:
-            # Only a verified immutable checkpoint and its pointer are required to resume.
-            for name in (metadata['file'], 'latest.json', 'config.json', 'tokenizer.json', 'metrics.jsonl',
-                         'last_run.json'):
-                source = run/name
-                if source.exists():
-                    shutil.copy2(source, staging/name)
+            sidecars = {name: sha256(run/name) for name in SIDECARS if (run/name).is_file()}
+            for name in (metadata['file'], 'latest.json', *sidecars):
+                shutil.copy2(run/name, staging/name)
+            _check_sidecars(staging, sidecars, metadata['steps'])
             copied = verify(staging)
             if copied != metadata:
                 raise ValueError('snapshot verification differs from local checkpoint')
@@ -64,7 +80,8 @@ def snapshot(run, drive_run):
             pointer_tmp = drive_run/'.committed.json.tmp'
             with pointer_tmp.open('w', encoding='utf-8') as f:
                 f.write(json.dumps({'directory':committed_name, 'sha256':metadata['sha256'],
-                                    'steps':metadata['steps'], 'tokens':metadata['tokens']})+'\n')
+                                    'steps':metadata['steps'], 'tokens':metadata['tokens'],
+                                    'sidecars':sidecars})+'\n')
                 f.flush(); os.fsync(f.fileno())
             os.replace(pointer_tmp, drive_run/'committed.json')
             return metadata
@@ -136,6 +153,8 @@ def _restore_chunked(source, destination, pointer, latest,
         os.replace(checkpoint_tmp,staging/filename)
         staged_metadata=verify(staging)
         _check_expected(staged_metadata,pointer,expected_config,expected_tokenizer,expected_corpora)
+        if 'sidecars' in pointer:
+            _check_sidecars(staging, pointer['sidecars'], staged_metadata['steps'])
 
         destination.mkdir(parents=True,exist_ok=True)
         # Publish the checkpoint and metadata first, then latest.json as the local commit marker.
@@ -174,6 +193,8 @@ def restore(drive_run, run, expected_config=None, expected_tokenizer=None, expec
                     raise ValueError(f'restore copy mismatch: {item.name}')
         if verify(staged) != metadata:
             raise ValueError('restored checkpoint differs from the committed source')
+        if 'sidecars' in pointer:
+            _check_sidecars(staged, pointer['sidecars'], metadata['steps'])
         destination.mkdir(parents=True, exist_ok=True)
         for item in staged.iterdir():
             if item.name != 'latest.json':
