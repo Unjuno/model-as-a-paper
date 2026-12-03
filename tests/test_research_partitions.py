@@ -4,6 +4,28 @@ import json
 import pytest
 
 
+def test_previous_pilot_selection_applies_the_full_body_gate_without_redownloading(tmp_path):
+    pytest.importorskip("pyarrow")
+    pytest.importorskip("duckdb")
+    pytest.importorskip("huggingface_hub")
+    from scripts.inventory_paper_text import sha256, write_json
+    from scripts.prepare_research_pilot import extract_shard
+    shard = "train-00000-of-00001.parquet"
+    part = tmp_path/(shard+".jsonl")
+    clean = r"\begin{document}\section{Results}"+" An example measurement."*120+r"\end{document}"
+    wrapper = r"\begin{document}\includepdf{x}\end{document}\section{Archive}"+" unused tail"*150
+    rows = [dict(text=body, resolution=resolution, planned_split=split) for body,resolution,split in (
+        (clean, "single", "train"), (clean, "fallback", "test"), (wrapper, "resolved", "validation"))]
+    part.write_text("".join(json.dumps(r)+"\n" for r in rows))
+    write_json(part.with_suffix(".json"), dict(file=part.name, identity=["scope",4,1,"private-pilot-v1"],
+               sha256=sha256(part), counts=dict(train=1,validation=1,test=1), screened=3, excluded={}))
+    result = extract_shard({"file":shard}, tmp_path, {"index_sha256":"scope"}, None, tmp_path, None, 4, 1)
+    assert result["counts"] == {"train":1} and sum(result["excluded"].values()) == 2
+    assert result["excluded"] == {"review_concatenated_files":1,"review_wrapper_or_short_body":1}
+    assert result["identity"][-1] == "private-pilot-v2" and result["sha256"] == sha256(part)
+    assert json.loads(part.read_text()) == rows[0]
+
+
 def test_tokenization_keeps_provenance_and_reviews_ambiguous_sources(tmp_path):
     pa=pytest.importorskip("pyarrow")
     pytest.importorskip("duckdb")

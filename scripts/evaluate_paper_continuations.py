@@ -2,7 +2,9 @@
 import argparse
 from collections import Counter
 from itertools import groupby
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 
@@ -11,6 +13,7 @@ import torch
 from model_as_a_paper.cli import load_model
 from model_as_a_paper.data import Corpus, WindowDataset
 from model_as_a_paper.training import collect_holdouts, evaluate, generate, protect_holdouts
+from model_as_a_paper.training import atomic_json
 
 
 PROMPTS = (
@@ -35,21 +38,42 @@ class PaperWindows:
         return self.dataset[self.start + index]
 
 
-def score_split(model, corpus, split, seq_len, batch_size=1):
+def score_split(model, corpus, split, seq_len, batch_size=1, progress=None):
     dataset = WindowDataset(corpus, split, seq_len)
     papers = []
     cursor = 0
+    if progress:
+        progress.mkdir(parents=True, exist_ok=True)
+    saved = []
     for record in corpus.records:
         if record["split"] != split:
             continue
         start = cursor
-        while cursor < len(dataset) and dataset.windows[cursor][0] < record["end"]:
-            cursor += 1
-        result = evaluate(model, PaperWindows(dataset, start, cursor, record["paper_id"]), batch_size=batch_size)
-        if result["targets"] != record["end"] - record["start"] - 1:
+        targets = record["end"] - record["start"] - 1
+        cursor += (targets+seq_len-1)//seq_len
+        block_index, offset = divmod(len(papers), 32)
+        block = progress/f"{block_index:06d}.json" if progress else None
+        if offset == 0:
+            saved = json.loads(block.read_text(encoding="utf-8")) if block and block.is_file() else []
+            if not isinstance(saved, list) or len(saved)>32:
+                raise ValueError("invalid evaluation progress block")
+        if offset < len(saved):
+            result = saved[offset]
+            if result["paper_id"] != record["paper_id"]:
+                raise ValueError("evaluation progress belongs to a different paper")
+        else:
+            result = dict(paper_id=record["paper_id"], **evaluate(
+                model, PaperWindows(dataset, start, cursor, record["paper_id"]), batch_size=batch_size))
+            saved.append(result)
+            # A disconnect only loses the paper currently being evaluated.
+            if block:
+                atomic_json(block, saved)
+        if (result["targets"] != targets or result["windows"] != cursor-start
+                or not math.isfinite(result["nll"]) or not math.isfinite(result["bpb"])):
             raise ValueError("held-out target coverage mismatch")
-        papers.append(dict(paper_id=record["paper_id"], **result))
-        print(split, record["paper_id"], result["windows"], "windows", flush=True)
+        papers.append(result)
+        if len(papers)%32==0:
+            print(split, len(papers), "papers", cursor, "windows", flush=True)
     targets = sum(row["targets"] for row in papers)
     size = sum(row["content_bytes"] for row in papers)
     if cursor != len(dataset) or not size:
@@ -82,7 +106,7 @@ def sample_continuations(model, tokenizer):
     return rows
 
 
-def compare_checkpoint(path, corpus, device, splits, batch_size=1, parent_corpus=None, fixed_length=None):
+def compare_checkpoint(path, corpus, device, splits, batch_size=1, parent_corpus=None, fixed_length=None, progress_dir=None):
     model, tokenizer, state = load_model(path, device)
     if tokenizer.fingerprint != corpus.tokenizer.fingerprint:
         raise ValueError("checkpoint and evaluation tokenizer differ")
@@ -99,7 +123,15 @@ def compare_checkpoint(path, corpus, device, splits, batch_size=1, parent_corpus
     del state
     report["continuations"] = sample_continuations(model, tokenizer)
     for split in splits:
-        report[split] = score_split(model, corpus, split, seq_len, batch_size)
+        cache = None
+        if progress_dir:
+            protocol = ["paper-eval-fp32-v1", report["sha256"], corpus.fingerprint, split, seq_len,
+                        batch_size, str(torch.__version__), str(device)]
+            if torch.device(device).type == "cuda":
+                protocol.extend([torch.cuda.get_device_name(device), torch.version.cuda])
+            key = hashlib.sha256(json.dumps(protocol).encode()).hexdigest()
+            cache = progress_dir/key
+        report[split] = score_split(model, corpus, split, seq_len, batch_size, cache)
     return report
 
 
@@ -114,6 +146,7 @@ def main():
     parser.add_argument("--earlier-training-corpus", type=Path, help="verify old train IDs before a cross-corpus comparison")
     parser.add_argument("--seq-len", type=int, help="use the same fixed evaluation length for both checkpoints")
     parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--progress-dir", type=Path, help="persist completed papers for this exact scoring protocol")
     args = parser.parse_args()
     torch.set_num_threads(args.threads)
     corpus = Corpus(args.corpus)
@@ -127,7 +160,7 @@ def main():
     report["evaluation_batch_size"] = args.batch_size
     for label in ("earlier", "later"):
         report[label] = compare_checkpoint(getattr(args, label), corpus, args.device, splits, args.batch_size,
-                                           parent if label == "earlier" else None, args.seq_len)
+                                           parent if label == "earlier" else None, args.seq_len, args.progress_dir)
     if report["earlier"]["seq_len"] != report["later"]["seq_len"]:
         raise ValueError("checkpoints were scored with different context lengths")
     args.output.parent.mkdir(parents=True, exist_ok=True)

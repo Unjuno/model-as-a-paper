@@ -47,6 +47,13 @@ def publish_corpus(source, target, extra=()):
     if target.exists():
         if matches_target():
             return target
+        if not (target/"manifest.json").exists():
+            # A transport may have uploaded only some blocks before disconnect.
+            # The manifest is the final availability marker on this path.
+            for name, expected in plan.items():
+                install_file(source/name, target/name, expected)
+            if matches_target():
+                return target
         raise ValueError("Drive corpus directory has a different or damaged release")
     staging=target.parent/("."+target.name+".assembling-"+data.fingerprint[:16])
     for name,expected in plan.items():
@@ -102,26 +109,27 @@ def release_audit(path, pilot):
     identity = data.manifest["input_sha256"] if pilot else data.fingerprint
     if (data.blocks is None or data.manifest["test_only"] or report["revision"] != REVISION
             or report["corpus_sha256"] != identity or report["split_counts"] != data.manifest["split_counts"]
-            or (pilot and (report["shards_consulted"] != 50 or report["pairs_with_jaccard_at_least_0_8"]))):
+            or (pilot and (report.get("body_gate") != "private-pilot-v2" or report["shards_consulted"] != 50
+                           or report["pairs_with_jaccard_at_least_0_8"] or report["historical_near_duplicates"]))):
         raise ValueError("corpus audit does not describe this research release")
     data.require_holdouts()
     return report
 
 
 def ensure_pilot(work, drive_data, evidence=None):
-    target=drive_data/"qualification-corpus"
+    target=drive_data/"qualification-corpus-v2"
     if (target/"manifest.json").is_file():
         release_audit(target, True)
         return target
     previous=ensure_previous(work)
     inventory,scope=prepare_index(work,previous,evidence)
-    raw=work/"research-pilot"
+    raw=work/"research-pilot-v2"
     if not raw.exists():
         run_module("prepare_research_pilot","--inventory",inventory,"--scope",scope,"--previous-corpus",previous,
                    "--work",work/"pilot-extraction","--output",raw)
     audit=work/"qualification-audit.json"
     run_module("audit_research_pilot","--corpus",raw,"--previous-corpus",previous,"--output",audit)
-    compact=work/"compact-pilot"
+    compact=work/"compact-pilot-v2"
     if not compact.exists():
         run_module("pack_paper_blocks","--from-pilot",raw,"--output",compact,"--block-tokens",1024*1024)
     shutil.copyfile(audit,compact/"qualification-audit.json")

@@ -9,16 +9,21 @@ from scripts import evaluate_paper_continuations as comparison
 from test_training import build, config
 
 
-def test_aggregated_paper_scores_cover_every_target(tmp_path):
+def test_aggregated_paper_scores_cover_every_target(tmp_path, monkeypatch):
     corpus = Corpus(build(tmp_path))
     model = PaperLM(ModelConfig(**config()["model"]))
-    score = comparison.score_split(model, corpus, "train", 16)
+    progress = tmp_path/"score-progress"
+    score = comparison.score_split(model, corpus, "train", 16, progress=progress)
     whole = evaluate(model, WindowDataset(corpus, "train", 16))
     assert len(score["papers"]) == len(corpus.records)
     for field in ("targets", "content_bytes", "windows"):
         assert score[field] == whole[field]
     for field in ("nll", "bpb"):
         assert score[field] == pytest.approx(whole[field], rel=1e-7)
+    def should_reuse(*args, **kwargs):
+        pytest.fail("a resumed evaluation repeated completed papers")
+    monkeypatch.setattr(comparison, "evaluate", should_reuse)
+    assert comparison.score_split(model, corpus, "train", 16, progress=progress) == score
 
 
 def test_probes_use_paper_continuation_and_exclude_eos_from_repetition(monkeypatch):

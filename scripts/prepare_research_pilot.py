@@ -16,17 +16,45 @@ import pyarrow.parquet as pq
 
 from model_as_a_paper.data import Corpus, prepare
 from scripts.inventory_paper_text import sha256, write_json
+from scripts.tokenize_research_shards import body_quality
+
+
+def pilot_quality(record):
+    reason = body_quality(record["text"], record["resolution"])
+    if reason == "screened" and r"\section" not in record["text"]:
+        return "requires_section_review"
+    return reason
 
 
 def extract_shard(entry, inventory_dir, scope, index, output, scratch, per_train, per_eval):
     shard = entry["file"]
     part = output / (shard + ".jsonl")
     receipt = part.with_suffix(".json")
-    identity = [scope["index_sha256"], per_train, per_eval, "private-pilot-v1"]
+    identity = [scope["index_sha256"], per_train, per_eval, "private-pilot-v2"]
     if receipt.is_file() and part.is_file():
         saved = json.loads(receipt.read_text())
         if saved["identity"] == identity and saved["sha256"] == sha256(part):
             return saved
+        # The v2 body check is stricter. Reuse the verified raw selection and
+        # preserve earlier exclusions without downloading the same draws again.
+        if saved["identity"] == [*identity[:3],"private-pilot-v1"] and saved["sha256"] == sha256(part):
+            counts, exclusions = Counter(), Counter(saved["excluded"])
+            with tempfile.TemporaryDirectory(dir=output) as temp:
+                staged = Path(temp)/part.name
+                with part.open("rb") as src, staged.open("wb") as dest:
+                    for line in src:
+                        record = json.loads(line)
+                        reason = pilot_quality(record)
+                        if reason == "screened":
+                            dest.write(line)
+                            counts[record["planned_split"]] += 1
+                        else:
+                            exclusions[reason] += 1
+                result = dict(saved, identity=identity, sha256=sha256(staged),
+                              counts=dict(counts), excluded=dict(exclusions))
+                os.replace(staged, part)
+                write_json(receipt, result)
+                return result
     projection = inventory_dir / shard
     if sha256(projection) != entry["projection_sha256"]:
         raise ValueError("projection differs from inventory")
@@ -64,12 +92,9 @@ def extract_shard(entry, inventory_dir, scope, index, output, scratch, per_train
                 if (row["paper_id"] != pid or row["license"] != license_url
                         or hashlib.sha256(body.encode("utf-8")).hexdigest() != digest):
                     raise ValueError(f"source mismatch for {pid}")
-                if len(body) < 1000 or "\x00" in body:
-                    exclusions["short_or_nul"] += 1
-                    continue
-                if (body.count(r"\begin{document}") != 1 or body.count(r"\end{document}") != 1
-                        or r"\section" not in body):
-                    exclusions["requires_body_review"] += 1
+                reason = pilot_quality(dict(text=body, resolution=row["resolution"]))
+                if reason != "screened":
+                    exclusions[reason] += 1
                     continue
                 record = dict(**row, kind="paper", text=body, source_repo=scope["source"],
                               source_revision=scope["revision"], source_file=source_name,

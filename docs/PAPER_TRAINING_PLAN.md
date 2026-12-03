@@ -30,6 +30,12 @@
 
 ## 非商用研究における採用根拠
 
+全50シャードから各4本を抽出した権利審査前のtrain全体調査では、200本の実測が8,085,890予測トークン、全2,559,808本への層別推定が100,170,191,270トークン（標準誤差6,841,184,462）だった。
+
+研究利用根拠が確認できた候補から、旧216本を除き、同じ50シャードの各trainから4本、validationとtestから各1本を固定抽出した。本学習と同じ本文検査と節の確認を通った270本はtrain 184本・7,914,256予測トークン、validation 41本・1,490,875、test 45本・1,862,283。全50シャードが含まれる。異なるsplitの17,669組で英数字5-gram Jaccardの最大は0.08425、0.8以上は0組。旧コーパスとのsplit横断21,388組でも0.8以上は0組だった。固定Tokenizerでパックしたブロック、索引、監査、manifestの合計は23,181,532バイト。
+
+この少量抽出の採否を同じ利用根拠がある母集団へ層別に拡張した推定は26,315,713,532予測トークン（標準誤差2,080,707,972）。抽出200本中の本文検査で外れた16本はゼロとして計算した。全件の本文・近重複審査後に正確な値を記録する。上記2推定は母集団が異なる。
+
 研究中の重み・生成例・原文は非公開とし、公開PRに載せるものはコード・集計・手順とする。利用根拠は出典と適用範囲に結び付け、原資料やPDFは学習入力に使わない。
 
 | 配布元の表示 | 全行数 | 現時点の処理 |
@@ -57,6 +63,11 @@ python -m scripts.plan_paper_corpus --inventory "artifacts/paper-text/$REV/inven
 python -m scripts.research_paper_rights --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --output artifacts/research-scope
 python -m scripts.census_paper_bodies --inventory "artifacts/paper-text/$REV/inventory.json" --scratch "$SCRATCH" --output artifacts/body-census
 python -m scripts.measure_paper_budget --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --tokenizer "$CORPUS/tokenizer.json" --output artifacts/token-survey
+python -m scripts.prepare_research_pilot --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope/research_scope.json --previous-corpus "$CORPUS" --work artifacts/pilot-extraction --output artifacts/research-pilot
+python -m scripts.audit_research_pilot --corpus artifacts/research-pilot --previous-corpus "$CORPUS" --output artifacts/pilot-audit.json
+python -m scripts.estimate_research_pass --pilot artifacts/research-pilot --scope artifacts/research-scope/research_scope.json --output artifacts/research-pass-estimate.json
+python -m scripts.tokenize_research_shards --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope/research_scope.json --tokenizer "$CORPUS/tokenizer.json" --scratch "$SCRATCH" --work artifacts/token-partitions --wait-for-sources
+python -m scripts.finalize_research_corpus --work artifacts/token-partitions --previous-corpus "$CORPUS" --output artifacts/research-paper-blocks
 python -m scripts.audit_paper_run --corpus "$CORPUS" --source-parquet "$SAMPLE_PARQUET" --run "$FINAL" --output artifacts/data_and_loss.json
 python -m scripts.evaluate_paper_continuations --earlier "$EARLIER" --later "$FINAL" --corpus "$CORPUS" --device cpu --threads 8 --include-test --output artifacts/checkpoint_comparison.json
 ```
