@@ -1,6 +1,5 @@
 """Compare two checkpoints on every held-out target and on fixed paper continuations."""
 import argparse
-from collections import Counter
 from itertools import groupby
 import hashlib
 import json
@@ -86,6 +85,14 @@ def score_split(model, corpus, split, seq_len, batch_size=1, progress=None):
     }
 
 
+def repeated_fourgram_fraction(ids):
+    count = len(ids)-3
+    if count <= 0:
+        return None
+    distinct = set(zip(ids, ids[1:], ids[2:], ids[3:]))
+    return 1-len(distinct)/count
+
+
 def sample_continuations(model, tokenizer):
     rows = []
     for prompt in PROMPTS:
@@ -95,19 +102,16 @@ def sample_continuations(model, tokenizer):
             tokens = result.pop("generated_ids")
             if tokens and tokens[-1] == tokenizer.eos_id:
                 tokens = tokens[:-1]
-            grams = Counter(zip(tokens, tokens[1:], tokens[2:], tokens[3:]))
-            count = grams.total()
             rows.append(dict(
                 prompt=prompt, temperature=temperature, seed=SEED, new_tokens=len(tokens),
                 longest_same_token_run=max((sum(1 for _ in g) for _, g in groupby(tokens)), default=0),
-                repeated_fourgram_fraction=(1 - len(grams) / count) if count else None,
+                repeated_fourgram_fraction=repeated_fourgram_fraction(tokens),
                 **result,
             ))
     return rows
 
 
-def compare_checkpoint(path, corpus, device, splits, batch_size=1, parent_corpus=None, fixed_length=None, progress_dir=None):
-    model, tokenizer, state = load_model(path, device)
+def check_evaluation_corpus(state, tokenizer, corpus, parent_corpus=None):
     if tokenizer.fingerprint != corpus.tokenizer.fingerprint:
         raise ValueError("checkpoint and evaluation tokenizer differ")
     if state["corpora"]["new"] != corpus.fingerprint:
@@ -115,6 +119,11 @@ def compare_checkpoint(path, corpus, device, splits, batch_size=1, parent_corpus
                 or state["corpora"]["replay"] is not None or state.get("parent_checkpoint_sha256")):
             raise ValueError("cross-corpus baseline requires the verified original scratch training corpus")
         protect_holdouts(parent_corpus, collect_holdouts(corpus))
+
+
+def compare_checkpoint(path, corpus, device, splits, batch_size=1, parent_corpus=None, fixed_length=None, progress_dir=None):
+    model, tokenizer, state = load_model(path, device)
+    check_evaluation_corpus(state, tokenizer, corpus, parent_corpus)
     seq_len = fixed_length or state["train_config"]["seq_len"]
     if not 0 < seq_len <= model.cfg.max_seq_len:
         raise ValueError("fixed evaluation context exceeds the model context")

@@ -46,6 +46,15 @@
 
 25更新の保存点も私有Driveから全22ファイル・535,655,189バイトを読み戻した。別のローカルディレクトリに復元した結果、累積102,400トークン、25更新、学習設定、コーパス、ログが一致した。確定した重みと学習状態のSHA-256は `d7bfcec1ebe8ec556f3d482be44b2f758a755a5ad08edf19158c9804a44e588e`。この検証後にT4セッションを解放した。
 
+同じ書き出しに続く著者本文との比較も行った。固定validationの41本を本文ハッシュに基づく順で調べ、要旨3件、導入3件、方法1件、考察3件の計10箇所を7論文から選んだ。各箇所は節見出しと本文の先頭をモデルに与え、続く192トークンを著者本文と対にした。モデルや生成結果は抽出に使っていない。手法の見出し名に合い、長さも足りる箇所は1件だった。CPU・FP32で計40本の続きを生成し、すべて192トークンに到達した。
+
+| 同じ10箇所における4-gram反復率の中央値 | 著者本文 | 親モデル | 25更新後 |
+| --- | ---: | ---: | ---: |
+| greedy | 3.44% | 80.16% | 81.48% |
+| 温度0.8・seed 17 | 3.44% | 10.58% | 6.08% |
+
+25更新後のgreedyは10箇所すべてで著者本文より反復が多かった。温度0.8では10箇所中6箇所で著者本文を上回った。数値はこの固定標本での語句の反復を表す。論旨・数式・出典の妥当性は別に評価する。書き出しと生成本文を含む個票は研究者の私有Driveに保存した。
+
 同じ親重み、入力順、FP16、4,096トークン/更新を使い、各条件2更新のwarmup後に10更新を測った。microbatch 4（累積2回）は22,181トークン/秒・1,936 MiB、microbatch 8（累積1回）は25,402トークン/秒・2,869 MiB。平均損失はそれぞれ3.066188と3.066198。速度はこのGPU・バッチ・入力長での更新時間に基づく。
 
 設定ファイルの32,768トークン/更新でも2更新のwarmup後に各8更新を計測した。microbatch 8/16/32は順に29,785/31,177/31,693トークン/秒、ピーク3,070/5,319/9,798 MiB。同じトークン数を処理したときのAdam更新回数が4,096トークン設定の8分の1になるため、品質の比較は別途必要。NotebookのT4既定値は4,096トークン・microbatch 8とした。
@@ -90,6 +99,7 @@ python -m scripts.tokenize_research_shards --inventory "artifacts/paper-text/$RE
 python -m scripts.finalize_research_corpus --work artifacts/token-partitions --previous-corpus "$CORPUS" --output artifacts/research-paper-blocks
 python -m scripts.audit_paper_run --corpus "$CORPUS" --source-parquet "$SAMPLE_PARQUET" --run "$FINAL" --output artifacts/data_and_loss.json
 python -m scripts.evaluate_paper_continuations --earlier "$EARLIER" --later "$FINAL" --corpus "$CORPUS" --device cpu --threads 8 --include-test --output artifacts/checkpoint_comparison.json
+python -m scripts.compare_validation_passages --earlier "$PARENT_RUN" --earlier-training-corpus "$CORPUS" --later "$QUALIFICATION_RUN" --corpus "$QUALIFICATION_CORPUS" --device cpu --output "$PRIVATE_DRIVE/paired-validation-passages.json"
 ```
 
 旧runのSHA-256は10万時点が `66cfda5ef0feb10ef3e533136d57b57fb8c2c718609a9285767249c2a69f95b0`、1,000万時点が `38ab3a2af87179daf1d6572a4c125319c34ea1bb408cb6aa5842ab8e5adda879`。凍結した全体の候補索引は `f7d100af819d2b47aba41ededb214302a5e85c28eff60b47d15638d81dda2d5c`。本文・重み・生の生成結果は個人のDriveに保管する。
