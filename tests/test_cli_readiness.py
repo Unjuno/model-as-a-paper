@@ -86,3 +86,28 @@ def test_setup_from_sample_prints_one_machine_readable_json(tmp_path, monkeypatc
     assert code == 0
     parsed=json.loads(capsys.readouterr().out)
     assert parsed['prepared_corpus'] == str(tmp_path/'prepared')
+
+
+def test_downloaded_setup_can_retry_after_failed_preflight(tmp_path, monkeypatch):
+    from scripts import setup_training
+    from test_training import build
+    import pytest
+    build(tmp_path)
+    source = (tmp_path / 'data.jsonl').read_bytes()
+    def fetch(args, **kwargs):
+        Path(args[args.index('--output') + 1]).write_bytes(source)
+    monkeypatch.setattr(setup_training.subprocess, 'run', fetch)
+    config_path = tmp_path / 'config.json'
+    config_path.write_text(json.dumps(config()))
+    dest = tmp_path / 'remote'
+    args = ['--output', str(dest), '--config', str(config_path), '--vocab-size', '300',
+            '--min-chars', '1', '--allow-test-data']
+    with monkeypatch.context() as m:
+        def fail(*args, **kwargs):
+            raise OSError('injected preflight failure')
+        m.setattr(setup_training, 'preflight', fail)
+        with pytest.raises(OSError, match='injected preflight'):
+            setup_training.main(args)
+    assert not dest.exists() and not dest.with_suffix('.jsonl').exists()
+    assert setup_training.main(args) == 0
+    assert (dest / 'manifest.json').exists()

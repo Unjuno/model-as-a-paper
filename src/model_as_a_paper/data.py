@@ -170,6 +170,12 @@ class Corpus:
             last = r['end']
         if last != n: raise ValueError('unindexed tokens')
 
+    def require_holdouts(self):
+        present = {row['split'] for row in self.records}
+        for split in ('validation', 'test'):
+            if split not in present:
+                raise ValueError(f'no papers in {split} split; held-out evaluation is required')
+
 
 class WindowDataset:
     def __init__(self, corpus, split, seq_len):

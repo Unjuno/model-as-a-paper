@@ -5,11 +5,12 @@ No cloud account operation, model training, GPU allocation, or charge occurs.
 """
 import argparse
 from contextlib import redirect_stdout
-import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 from model_as_a_paper.data import prepare
 from model_as_a_paper.readiness import preflight
@@ -19,6 +20,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--input', help='existing paper-only JSONL; omit to fetch selected HF source')
     p.add_argument('--source', choices=['sample','paper-text'], default='sample')
+    p.add_argument('--revision', default='main', help='Hugging Face commit or ref to resolve once')
     p.add_argument('--output', default='data/papers')
     p.add_argument('--config', default='configs/map44.json')
     p.add_argument('--max-papers', type=int, default=256)
@@ -35,38 +37,33 @@ def main(argv=None):
     if output.exists(): p.error('output already exists; refusing overwrite')
     if min(a.max_papers, a.max_download_mib, a.max_shards, a.max_scan_mib, a.max_output_mib) <= 0:
         p.error('positive limits required')
-    src = Path(a.input) if a.input else output.with_suffix('.jsonl')
-    if not a.input:
-        if src.exists(): p.error('download target already exists; refusing overwrite')
-        try:
-            # Exactly one JSON object goes to stdout. The fetcher has its own
-            # progress/JSON output which must not corrupt automation consumers.
-            if a.source == 'sample':
-                fetch_args = [sys.executable, str(Path(__file__).parent/'fetch_arxiv_sample.py'),
-                              '--output',str(src), '--max-papers',str(a.max_papers),
-                              '--max-download-mib',str(a.max_download_mib)]
-            else:
-                fetch_args = [sys.executable, str(Path(__file__).parent/'fetch_arxiv_papers.py'),
-                              '--output',str(src), '--max-papers',str(a.max_papers),
-                              '--max-shards',str(a.max_shards),
-                              '--max-scan-mib',str(a.max_scan_mib),
-                              '--max-output-mib',str(a.max_output_mib),
-                              '--min-chars',str(a.min_chars)]
-                for prefix in a.category_prefix:
-                    fetch_args.extend(['--category-prefix',prefix])
-            with redirect_stdout(io.StringIO()):
-                fetched = subprocess.run(fetch_args, capture_output=True, text=True, check=True)
-        except subprocess.CalledProcessError as e:
-            p.error(f'sample download failed (exit={e.returncode}): {(e.stderr or "")[-400:]}')
-    else:
-        if not src.exists(): p.error('input JSONL not found')
-    manifest = prepare(src, output, vocab_size=a.vocab_size, min_chars=a.min_chars,
-                       allow_test_data=a.allow_test_data)
     cfg = json.loads(Path(a.config).read_text())
-    # If an explicitly supplied config differs from the tokenizer capacity,
-    # reject the prepared corpus rather than silently launching an unusable run.
-    result = preflight(cfg, output, allow_test_data=a.allow_test_data)
-    result['source_jsonl'] = str(src)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=output.name+'.setup-') as tmp:
+        staged = Path(tmp) / 'corpus'
+        src = Path(a.input) if a.input else Path(tmp) / 'source.jsonl'
+        if a.input:
+            if not src.is_file(): p.error('input JSONL not found')
+        else:
+            if a.source == 'sample':
+                script = 'fetch_arxiv_sample.py'
+                options = ['--max-download-mib', str(a.max_download_mib)]
+            else:
+                script = 'fetch_arxiv_papers.py'
+                options = ['--max-shards', str(a.max_shards), '--max-scan-mib', str(a.max_scan_mib),
+                           '--max-output-mib', str(a.max_output_mib), '--min-chars', str(a.min_chars)]
+                for prefix in a.category_prefix:
+                    options.extend(['--category-prefix', prefix])
+            fetch_args = [sys.executable, str(Path(__file__).parent/script), '--output', str(src),
+                          '--max-papers', str(a.max_papers), '--revision', a.revision, *options]
+            with redirect_stdout(sys.stderr):
+                subprocess.run(fetch_args, stdout=subprocess.DEVNULL, check=True)
+        prepare(src, staged, vocab_size=a.vocab_size, min_chars=a.min_chars, allow_test_data=a.allow_test_data)
+        result = preflight(cfg, staged, allow_test_data=a.allow_test_data)
+        if not a.input:
+            os.replace(src, staged / 'source.jsonl')
+        os.rename(staged, output)
+    result['source_jsonl'] = str(src if a.input else output / 'source.jsonl')
     result['source_mode'] = 'local-jsonl' if a.input else a.source
     result['prepared_corpus'] = str(output)
     result['actions_executed'] = 'CPU data preparation and local preflight only; no CUDA, Modal or GPU jobs'

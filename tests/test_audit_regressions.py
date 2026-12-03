@@ -163,6 +163,9 @@ def test_readiness_rejects_empty_paper_holdout_split(tmp_path, monkeypatch):
     assert corpus.manifest['split_counts']['validation'] == 0
     with pytest.raises(ValueError, match='validation split'):
         preflight(config(), output, allow_test_data=True)
+    with pytest.raises(ValueError, match='validation split'):
+        train(config(), output, tmp_path/'untrainable', steps=1, seconds=120)
+    assert not (tmp_path/'untrainable').exists()
 
 
 def test_training_records_validation_at_configured_interval(tmp_path):

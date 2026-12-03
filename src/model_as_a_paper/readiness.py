@@ -48,10 +48,7 @@ def preflight(config, corpus_path, *, replay=None, parent=None, device='cpu',
     # Software-only fixtures deliberately exercise tiny corpora with explicit
     # opt-in. Real paper corpora must carry both independent holdout splits.
     if not corpus.manifest['test_only']:
-        if not any(r['split'] == 'validation' for r in corpus.records):
-            raise ValueError('no papers in validation split; evaluation is required before training')
-        if not any(r['split'] == 'test' for r in corpus.records):
-            raise ValueError('no papers in test split; held-out audit is required before training')
+        corpus.require_holdouts()
         WindowDataset(corpus, 'validation', cfg.seq_len)
         WindowDataset(corpus, 'test', cfg.seq_len)
     if parent is not None:

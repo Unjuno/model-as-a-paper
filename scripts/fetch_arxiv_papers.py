@@ -58,7 +58,7 @@ def eligible_record(row, revision, shard, prefixes=(), min_chars=1000):
 
 
 def fetch(output, *, max_papers=4096, max_shards=3, max_output_mib=192,
-          max_scan_mib=256, min_chars=1000, category_prefixes=(), seed=17):
+          max_scan_mib=256, min_chars=1000, category_prefixes=(), seed=17, revision='main'):
     if any(type(n) is not int or n < 1 for n in
            (max_papers, max_shards, max_output_mib, max_scan_mib, min_chars)):
         raise ValueError('all resource limits must be positive integers')
@@ -68,7 +68,7 @@ def fetch(output, *, max_papers=4096, max_shards=3, max_output_mib=192,
     from huggingface_hub import HfApi, HfFileSystem
     import pyarrow.parquet as pq
     repo = 'secemp9/arxiv-complete'
-    revision = HfApi().repo_info(repo, repo_type='dataset').sha
+    revision = HfApi().repo_info(repo, repo_type='dataset', revision=revision).sha
     entries = [f.path for f in HfApi().list_repo_tree(
         repo, path_in_repo='paper_text', repo_type='dataset',
         revision=revision, recursive=False) if getattr(f, 'path', '').endswith('.parquet')]
@@ -142,10 +142,11 @@ def main(argv=None):
     p.add_argument('--min-chars',type=int,default=1000)
     p.add_argument('--category-prefix',action='append',default=[])
     p.add_argument('--seed',type=int,default=17)
+    p.add_argument('--revision',default='main')
     a=p.parse_args(argv)
     result=fetch(a.output,max_papers=a.max_papers,max_shards=a.max_shards,
                  max_output_mib=a.max_output_mib,max_scan_mib=a.max_scan_mib,
-                 min_chars=a.min_chars,category_prefixes=tuple(a.category_prefix),seed=a.seed)
+                 min_chars=a.min_chars,category_prefixes=tuple(a.category_prefix),seed=a.seed,revision=a.revision)
     print(json.dumps(result,ensure_ascii=False,indent=2))
     return 0
 

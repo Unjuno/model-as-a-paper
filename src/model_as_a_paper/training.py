@@ -109,6 +109,8 @@ class Trainer:
     def __init__(self, corpus, model_cfg, cfg, device='cpu', replay=None, allow_test_data=False):
         if corpus.manifest['test_only'] and not allow_test_data:
             raise ValueError('test-only corpus is forbidden without explicit opt-in')
+        if not corpus.manifest['test_only'] and all(r['kind'] == 'paper' for r in corpus.records):
+            corpus.require_holdouts()
         if model_cfg.vocab_size != corpus.tokenizer.capacity: raise ValueError('vocabulary mismatch')
         if max(cfg.seq_len, cfg.long_seq_len or cfg.seq_len) > model_cfg.max_seq_len:
             raise ValueError('training context exceeds model limit')
