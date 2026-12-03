@@ -1,4 +1,4 @@
-"""Freeze a paper-level split for the eligible texts across an entire inventory.
+"""Freeze a paper-level split for ALL texts before deciding research usage.
 
 This index precedes body verification. Each retained digest has one source
 row and one split. Previous tokenizer/training and held-out membership can be
@@ -12,7 +12,7 @@ import tempfile
 
 import duckdb
 
-from model_as_a_paper.data import Corpus, DEFAULT_LICENSES, canonical_id
+from model_as_a_paper.data import Corpus, canonical_id
 from scripts.inventory_paper_text import sha256, write_json
 
 
@@ -34,9 +34,9 @@ def build_plan(inventory_path, output, previous=None):
             SELECT paper_id, regexp_replace(trim(paper_id), 'v[0-9]+$', '') AS canonical,
                    text_sha256, license, resolution, primary_category,
                    regexp_extract(filename, '(train-[0-9]+-of-[0-9]+[.]parquet)$', 1) AS shard
-            FROM source WHERE license IN (SELECT unnest(?)) AND trim(paper_id) <> ''
+            FROM source WHERE trim(paper_id) <> ''
             AND regexp_full_match(text_sha256, '[0-9a-f]{64}')
-        """, [list(DEFAULT_LICENSES)])
+        """)
         db.execute("CREATE TEMP TABLE prior(canonical VARCHAR, digest VARCHAR, split VARCHAR)")
         if previous is not None:
             db.executemany("INSERT INTO prior VALUES (?, ?, ?)", [
@@ -77,7 +77,8 @@ def build_plan(inventory_path, output, previous=None):
                 FROM representatives
             )
             SELECT b.shard, b.paper_id, b.group_id, b.text_sha256, b.license, b.resolution,
-                   b.primary_category, coalesce(p.split, CASE WHEN bucket < 5 THEN 'validation'
+                   b.primary_category, p.split AS previous_split,
+                   coalesce(p.split, CASE WHEN bucket < 5 THEN 'validation'
                    WHEN bucket < 10 THEN 'test' ELSE 'train' END) AS split
             FROM buckets b LEFT JOIN pins p USING(text_sha256) WHERE coalesce(p.n, 0) < 2
         """)
@@ -86,16 +87,23 @@ def build_plan(inventory_path, output, previous=None):
             raise ValueError("the full index needs papers in all three splits")
         staged = Path(tmp) / "paper_split.parquet"
         db.sql("SELECT * FROM planned ORDER BY shard, paper_id").write_parquet(str(staged), compression="zstd")
+        aliases = Path(tmp) / "duplicate_sources.parquet"
+        db.sql("""
+            SELECT s.shard, s.paper_id, s.text_sha256, s.license, p.paper_id AS representative_id, p.split
+            FROM stable s JOIN planned p USING(text_sha256)
+            WHERE s.text_sha256 IN (SELECT text_sha256 FROM stable GROUP BY text_sha256 HAVING count(*) > 1)
+            ORDER BY s.text_sha256, s.paper_id, s.shard
+        """).write_parquet(str(aliases), compression="zstd")
         def count(query):
             return db.execute(query).fetchone()[0]
 
         report = {
             "source": inventory["source"], "revision": inventory["revision"], "config": "paper_text",
-            "stage": "metadata candidates, prior to reading, validating or tokenizing bodies",
+            "stage": "all metadata candidates regardless of licence; inclusion does not authorize training",
             "shards": len(files), "source_rows": inventory["rows"],
             "inventory_sha256": sha256(inventory_path),
-            "permitted_licenses": sorted(DEFAULT_LICENSES),
-            "licensed_rows_with_id_and_digest": count("SELECT count(*) FROM candidates"),
+            "all_rows_with_id_and_digest": count("SELECT count(*) FROM candidates"),
+            "source_licenses": inventory.get("licenses", []),
             "ambiguous_version_ids": count("SELECT count(*) FROM ambiguous"),
             "rows_quarantined_for_ambiguous_versions": count("SELECT count(*) FROM candidates JOIN ambiguous_hashes USING(text_sha256)"),
             "redundant_rows_after_version_filter": count("SELECT count(*) - count(DISTINCT text_sha256) FROM stable"),
@@ -104,8 +112,10 @@ def build_plan(inventory_path, output, previous=None):
             "previous_corpus_sha256": previous.fingerprint if previous is not None else None,
             "candidate_papers": sum(splits.values()), "split_counts": splits,
             "index_file": staged.name, "index_sha256": sha256(staged),
+            "aliases_file": aliases.name, "aliases_sha256": sha256(aliases),
         }
         os.replace(staged, output / staged.name)
+        os.replace(aliases, output / aliases.name)
         write_json(output / "paper_split.json", report)
     return report
 

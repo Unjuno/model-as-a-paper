@@ -1,0 +1,64 @@
+# MAP-44M 論文本文の学習計画と比較基準
+
+目標は、論文の書き出しに続けて、主題が一貫した本文・段落・節を生成すること。MAP-44Mの44,577,280パラメータを維持し、学習信号は論文本文の次トークン予測とする。
+
+## どこまで学習できたか
+
+既存のColab実験は `secemp9/arxiv-complete` の `sample` から選んだ216本を使った。trainは196本で1回分の予測対象は7,898,907トークン。10万トークンの保存点を復元し、Tesla T4で1,000万トークンまで実際に更新した。ログは2,442更新で累積数と連続し、全学習損失と勾配ノルムは有限。最初と最後の各100更新の平均学習損失は7.5711と2.6814だった。更新時の速度の中央値は5,474トークン/秒、PyTorchで計測したピークGPUメモリは1,213.3 MiB。Drive転送を含む運転全体の速度は今後の実測対象とする。
+
+両チェックポイントをSHA-256で確認し、同じTokenizer、文脈長512、CPU・FP32で全評価区間を再採点した。NLLは予測トークンあたりの自然対数損失、BPBは本文1バイトあたりのビット数。
+
+| 評価集合 | 論文 | 区間 | 予測トークン | NLL 10万 → 1,000万 | BPB 10万 → 1,000万 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| validation | 8 | 464 | 235,989 | 8.0622 → 3.0268 | 5.0277 → 1.8876 |
+| test | 12 | 913 | 464,036 | 7.6403 → 3.0430 | 4.4208 → 1.7607 |
+
+全20本で個別NLLも下がった。学習中に244回記録したvalidation値は、並び順で最初の1本の先頭16区間に限られる。上表は全8本を評価した結果である。
+
+要旨、統計物理の導入、グラフに関する手法、考察の4つの書き出しで、質問用区切りを付けずに最大192トークンずつ生成した。10万時点のgreedy生成は4件とも同一トークンを192回反復。1,000万時点では英語・数式・引用コマンドが現れたが、4件とも語句が循環した。導入では節を予告する同じ英語の句が続いた。生成4-gramのうち同じ列の2回目以降が占める割合は最終greedyで63.0–88.4%、温度0.8・seed 17で4.2–9.5%。温度を変えても数式の整合性、出典、段落の論旨には問題が残る。学習量だけが原因かはこの比較からは判定できない。
+
+保存トークンから復元した216本の本文・SHA-256・ライセンスを固定版の配布ファイルに照合した。全216本にLaTeXの文書クラスと節があった。論文ID、group、本文SHA-256のsplit間重複は0件。splitをまたぐ全4,016組の英数字5-gram Jaccardの最大は0.02761だった。Tokenizer作成に記録された入力IDはすべてtrainに属する。arXivの原論文の版番号は216本とも不明である。
+
+## 全体を起点にした本学習
+
+1. **全件台帳と研究利用の根拠を固定する。** 配布版 `cee894837962fede5612cccf2a4c7cacf49b4c3a` の全50シャードは圧縮70,271,591,224バイト。全2,856,227行のID・本文ハッシュ・ライセンス・組立方式・分野を走査した。全体の完全重複による余剰12,223行をまとめ、2,844,004本文をtrain 2,559,808、validation 141,959、test 142,237に分割した。全216本の旧所属を保持した。配布元による全本文の計測はUTF-8で247,014,274,151バイト。ローカルで本文とハッシュを独立に再走査する。索引への掲載は利用許諾の確認と別の操作である。[固定データカード](https://huggingface.co/datasets/secemp9/arxiv-complete/blob/cee894837962fede5612cccf2a4c7cacf49b4c3a/README.md)
+2. **本文を検査してトークン化する。** シャードごとに台帳のIDとUTF-8本文SHA-256を照合する。原文の数式、改行、マクロを保つ。空本文、撤回票だけの行、PDFラッパー、複数原稿が連結された行を区別し、実際の本文・LaTeX構造と除外理由を記録する。候補全体で近重複候補を抽出し、split間で同一原稿を含むグループは隔離する。既存Tokenizerを凍結し、採用したtrainの実トークン数、シャード別バイト数、除外件数を確定する。正確な原論文versionが得られない行を版間の訂正評価に使わない。
+3. **全trainを読み切れる入力経路を作る。** 訓練用の本文は `paper_text.text` に限定する。各シャードの確定出力、全体manifest、Tokenizer、splitのハッシュをDriveに保存し、Colabの一時ディスクに必要なブロックを置く。サンプル用CLIの前方数シャード・JSONL 256 MiB上限を拡大するだけでは実現できない。全trainの各区間を重複なく巡回し、バッチ末で分割した区間の残りと次の読取位置を保存する。受入試験は小規模データの通し運転と途中再開で、対象トークンの欠落・二重処理がともに0件となること。
+4. **既存モデルを保持して新しいrunを始める。** 1,000万トークン時の親チェックポイントとTokenizerを保管する。学習コーパスを変更する初回は親の重みから初期化し、新しいoptimizer・schedule・samplerと親SHAを記録する。同じ新runの再接続ではそれらすべてを復元する。親で処理した1,000万と新コーパスの処理量を別々に記録する。最初に全シャードを母集団としたデータで10–30回更新し、有限loss、更新前後の重み、tokens/s、ピークVRAM、Drive復元後に読む次の区間を照合する。
+5. **品質と進捗を同時に評価する。** 新run開始時、1,000万、5,000万、1億、5億の累積新規トークンを当初の観測点とする。通常は各分野・長さから事前に固定したvalidation区間でNLL/BPBを記録し、節目には固定した複数の書き出しをgreedy・固定seedの温度付き生成で比較する。反復率、段落が主題を維持するか、LaTeXの括弧・環境が閉じるか、引用や数式の誤りを記録する。非有限損失は直前の健全な保存点で停止する。反復が複数の書き出しで続く場合は、train/validationの乖離、入力中の定型句、学習率、文脈長を個別に検証してから拡張する。全体のtestはモデル選択後に一度だけ開く。既に結果を見た旧test 12本は新規の盲検評価から区別する。
+6. **容量と完了条件を分けて管理する。** セッションごとに利用可能なGPUで実測し、所要時間は残りの予測対象トークン数÷実効速度で更新する。チェックポイント転送・検証・再接続を含む時間とColab利用量を記録する。5億は中間評価点。全採用trainの1巡は全論文・全対象区間の消化記録で判定し、論文生成の達成度は上記の評価で別に報告する。
+
+## 非商用研究における採用根拠
+
+研究中の重み・生成例・原文は非公開とし、公開PRに載せるものはコード・集計・手順とする。利用根拠は出典と適用範囲に結び付け、原資料やPDFは学習入力に使わない。
+
+| 配布元の表示 | 全行数 | 現時点の処理 |
+| --- | ---: | --- |
+| CC BY 4.0 / 3.0 | 510,667 / 5,944 | 原出典と表示・帰属情報を引き継ぐ |
+| CC0 1.0 | 18,685 | 公共領域への提供表示と出所を記録 |
+| CC BY-SA 4.0 | 26,857 | 帰属・継承条件を記録 |
+| CC BY-NC-SA 4.0 / 3.0 | 56,156 / 4,401 | 非商用研究・帰属・継承条件を記録 |
+| CC BY-NC-ND 4.0 | 72,368 | 非商用で私的に扱い、翻案物を共有しない条件を記録 |
+| 旧公共領域表示 | 1,923 | 対象の権利・法域を確認する候補 |
+| arXiv非独占配布許諾 | 1,734,444 | arXivへの配布許諾を記録し、第三者による研究利用の根拠を別に確認 |
+| 記載なし | 424,782 | 権利者の個別許諾、他の公開版・適用法上の根拠を論文別に確認 |
+
+CC表示・CC0の695,078行を私的な非商用研究の候補とした。重複整理後の本文候補は692,178本で、train 623,266、validation 34,504、test 34,408。残る2,161,149行も全件台帳に保持する。個別許諾または適用例外が確認できた場合には、論文ID、本文SHA-256、根拠資料、法域、用途を記録して追加できる。旧CC BY 4.0・CC0だけの527,257本という数は旧条件の比較値である。研究目的という表示だけで個々の利用根拠は確定しない。訓練段階と出力を第三者と共有する段階では検討する行為が異なる。[CCのAIに関するFAQ](https://creativecommons.org/faq/#artificial-intelligence-and-cc-licenses)・[CC BY-NC-ND 4.0 原文](https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode.en)・[arXivの許諾原文](https://arxiv.org/licenses/nonexclusive-distrib/1.0/license.html)・[文化庁の整理](https://www.bunka.go.jp/seisaku/chosakuken/aiandcopyright.html)
+
+## 再現コマンド
+
+Python 3.11、PyTorch 2.10.0+cpu、DuckDB 2.0.1で監査した。GPUは既存モデルの再採点・母集団の調査には不要。実ファイルへのパスは各環境で指定する。
+
+```bash
+python -m pip install -e '.[hub,inventory,test]'
+REV=cee894837962fede5612cccf2a4c7cacf49b4c3a
+python -m scripts.inventory_paper_text --revision "$REV" --output artifacts/paper-text
+python -m scripts.plan_paper_corpus --inventory "artifacts/paper-text/$REV/inventory.json" --previous-corpus "$CORPUS" --output artifacts/full-split
+python -m scripts.research_paper_rights --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --output artifacts/research-scope
+python -m scripts.census_paper_bodies --inventory "artifacts/paper-text/$REV/inventory.json" --scratch "$SCRATCH" --output artifacts/body-census
+python -m scripts.measure_paper_budget --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --tokenizer "$CORPUS/tokenizer.json" --output artifacts/token-survey
+python -m scripts.audit_paper_run --corpus "$CORPUS" --source-parquet "$SAMPLE_PARQUET" --run "$FINAL" --output artifacts/data_and_loss.json
+python -m scripts.evaluate_paper_continuations --earlier "$EARLIER" --later "$FINAL" --corpus "$CORPUS" --device cpu --threads 8 --include-test --output artifacts/checkpoint_comparison.json
+```
+
+旧runのSHA-256は10万時点が `66cfda5ef0feb10ef3e533136d57b57fb8c2c718609a9285767249c2a69f95b0`、1,000万時点が `38ab3a2af87179daf1d6572a4c125319c34ea1bb408cb6aa5842ab8e5adda879`。凍結した全体の候補索引は `f7d100af819d2b47aba41ededb214302a5e85c28eff60b47d15638d81dda2d5c`。本文・重み・生の生成結果は個人のDriveに保管する。

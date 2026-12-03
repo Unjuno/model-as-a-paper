@@ -40,13 +40,25 @@ def test_all_shard_split_groups_versions_duplicates_and_prior_exposure(tmp_path)
         result = build_plan(inventory, tmp_path / "out", previous)
         index = tmp_path / "out" / result["index_file"]
         db.read_parquet(str(index)).create_view("frozen")
-        assert result["candidate_papers"] == 199
+        assert result["candidate_papers"] == 200
+        assert db.execute("SELECT count(*) FROM frozen WHERE license IS NULL").fetchone() == (1,)
         assert result["rows_quarantined_for_ambiguous_versions"] == 3
         assert result["prior_split_conflict_digests"] == 1
         assert db.execute("SELECT split FROM frozen WHERE text_sha256 = ?", [digest("0")]).fetchone() == ("validation",)
         assert db.execute("SELECT count(DISTINCT shard) FROM frozen").fetchone() == (2,)
-        assert db.execute("SELECT count(DISTINCT text_sha256) FROM frozen").fetchone() == (199,)
+        assert db.execute("SELECT count(DISTINCT text_sha256) FROM frozen").fetchone() == (200,)
         assert all(result["split_counts"][s] > 0 for s in ("train", "validation", "test"))
+        from scripts.research_paper_rights import build
+        rights = build(inventory, tmp_path / "out" / "paper_split.json", tmp_path / "research")
+        assert rights["rows_awaiting_basis"] == 1
+        assert rights["candidate_papers"] == 199
+        evidence = tmp_path / "permission.jsonl"
+        evidence.write_text(json.dumps(dict(paper_id="unlicensed", sha256=digest("unknown"),
+                            basis="individual-permission", scope="private-noncommercial-research",
+                            reference="fixture grant", jurisdiction="fixture")))
+        with_grant = build(inventory, tmp_path / "out" / "paper_split.json", tmp_path / "reviewed", evidence)
+        assert with_grant["candidate_papers"] == 200
+        assert with_grant["rows_awaiting_basis"] == 0
         receipts[0]["projection_sha256"] = "0" * 64
         altered = json.loads(inventory.read_text())
         altered["shards"] = receipts

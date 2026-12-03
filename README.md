@@ -3,6 +3,8 @@
 論文だけを原資料としてスクラッチ学習し、検証済みの訂正をモデルの重みに学習するための実装です。
 **学習器であり、科学的能力が確認された学習済みモデルではありません。**
 
+既存Colabモデルの全評価損失・生成の反復、全50シャードの権利・分割・本学習の評価点は[論文本文の学習計画と実測結果](docs/PAPER_TRAINING_PLAN.md)にまとめています。
+
 44,577,280 parameters / 12 layers / width 512 / GQA 8:2 / SwiGLU 1536 /
 16,384 vocabulary capacity / tied embedding / RoPE / PyTorch SDPA.
 H-Net・ES・RAG・一般事前学習済み重みは初版に含めません。
