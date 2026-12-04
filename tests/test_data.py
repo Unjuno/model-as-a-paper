@@ -55,6 +55,61 @@ def test_bpe_utf8_math_roundtrip_and_saved_identity(tmp_path):
     assert other.encode(text) == tok.encode(text)
 
 
+def test_bpe_reuses_pieces_across_documents_with_identical_token_ids():
+    class CountingByteBPE(ByteBPE):
+        def __init__(self):
+            super().__init__([(97, 98), (260, 99)], capacity=300)
+            self.piece_encodes = 0
+
+        def _compute_piece(self, piece):
+            self.piece_encodes += 1
+            return super()._compute_piece(piece)
+
+    tok = CountingByteBPE()
+    assert tok.encode('abc abc') == [261, 32, 261]
+    first_document_encodes = tok.piece_encodes
+    assert first_document_encodes == 2
+    assert tok.encode('abc') == [261]
+    assert tok.piece_encodes == first_document_encodes
+
+
+def test_bpe_piece_cache_matches_uncached_reference_for_unicode_and_long_pieces():
+    import random
+    from model_as_a_paper.tokenizer import pieces
+
+    tok = ByteBPE.train([
+        ('Theorem 1: $\\alpha + \\beta = 3.14$.\n'
+         'We prove \u00e9quality, 東京, and \u03c9 repeated. ' * 40),
+        (' ' * 80) + ('\\mathcal{F}_{i,j} ∈ ℝ². ' * 30),
+    ], vocab_size=320, min_frequency=2)
+
+    def uncached(text):
+        output = []
+        for piece in pieces(text):
+            word = tuple(piece)
+            while len(word) > 1:
+                selected = min(((tok.ranks[p], p) for p in zip(word, word[1:])
+                                if p in tok.ranks), default=None)
+                if selected is None:
+                    break
+                rank, pair = selected
+                word = tok._merge(word, pair, 260 + rank)
+            output.extend(word)
+        return output
+
+    texts = [
+        'paper-text ' * 100,
+        '\\frac{\\partial^2 E}{\\partial t^2} = \u03b1\u2013\u03b2\u2264 1.25\n',
+        ('x' * 130) + ' ' + (' ' * 150) + '\\begin{align}a&=b\\end{align}',
+        ''.join(random.Random(19).choices('abc XYZ_123{}\\λ日本', k=900)),
+    ]
+    for text in texts:
+        expected = uncached(text)
+        assert tok.encode(text) == expected
+        # Cross-document reuse must preserve the same exact token IDs.
+        assert tok.encode(text) == expected
+
+
 def test_bpe_merges_reduce_positions_and_deterministic():
     text = 'abcdefgh abcdefgh abcdefgh ' * 40
     a = ByteBPE.train([text], vocab_size=280)

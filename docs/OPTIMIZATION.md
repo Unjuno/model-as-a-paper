@@ -1,7 +1,7 @@
 # GPU学習を最適化しやすいようにする運用契約（MAP-44M v0.1）
 
-**性能改善を主張するための実GPUベンチマークは未実行。**
-最初は学習内容を変えず、実行性能だけを変えられるパラメータを測る。
+GPUとCPUの実測結果は第7節に記録する。全コーパスの完了時間はまだ測定できていない。
+学習内容を変えず、実行性能だけを変える設定と結果を分けて記録する。
 
 ## 1. 変えてよいもの／変更すると新しい実験になるもの
 
@@ -105,3 +105,7 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 32,768 tokens/updateはL4 eager比で19.1%速いだけでoptimizer更新間隔を8倍にするため、品質検証なしに採用しない。2026-12-04時点でv1 partition 17/50 shardから得たtrainは30,930,084,520 targets、保存済みuint16 tokenファイルは68.8 GB。単純外挿は約91.0B targetsであり、短時間L4 compiled速度を当てると約16.8日、T4の以前の実データ速度25,402 tokens/sでは約41.4日となる。これはGPU stepだけの理想値で、v2本文再審査後の実量、評価、Drive保存、再接続、割当変動を含まない。
 
 集計と条件は[再現用JSON](l4_compile_pilot.json)に保存した。重み・生成本文は含めない。
+
+### CPU本文tokenizerの重複piece cache
+
+旧実装と同じgreedy merge・同じ文書内cacheを維持し、Tokenizerインスタンス内に上限32,768件のLRU cacheを追加した。代表試験は保存済み216-paper corpusのtrainから12本を選び、既存Tokenizerで復号した合計2.98 MiBを3周処理した。旧encoder 2.341秒、新encoder 1.827秒（1.28倍）。両方の全token ID列が完全一致し、Unicode、数式、80 byte超piece、反復文書の回帰テストも通過した。これは小規模・同一文書反復のCPU試験であり、全50 shardの前処理速度改善を保証しない。v1 tokenizationを実行中のworkerにはプロセス起動時の旧コードが残るため、この変更は次に起動するtokenizer workerから適用される。

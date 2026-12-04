@@ -4,7 +4,7 @@ This is a CPU reference implementation, NOT a throughput claim. Pre-tokenization
 preserves whitespace/case and separates individual digits. Training input must
 already be restricted to the training split. No normalization is applied.
 """
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 import hashlib
 import heapq
 import json
@@ -31,6 +31,7 @@ class ByteBPE:
         self.capacity = capacity
         self.merges = [tuple(map(int, p)) for p in merges]
         self.tokens = [bytes([i]) for i in range(256)] + [b''] * 4
+        self._piece_cache = OrderedDict()
         self.ranks = {}
         for rank, (a, b) in enumerate(self.merges):
             if min(a, b) < 0 or max(a, b) >= len(self.tokens) or a in range(256, 260) or b in range(256, 260):
@@ -99,17 +100,33 @@ class ByteBPE:
             if piece in cache:
                 result.extend(cache[piece])
                 continue
-            word = tuple(piece)
-            while len(word) > 1:
-                choices = ((self.ranks[p], p) for p in zip(word, word[1:]) if p in self.ranks)
-                selected = min(choices, default=None)
-                if selected is None: break
-                rank, pair = selected
-                word = self._merge(word, pair, 260 + rank)
+            word = self._encode_piece(piece)
             if len(cache) < 32768:
                 cache[piece] = word
             result.extend(word)
         return result
+
+    def _encode_piece(self, piece):
+        cached = self._piece_cache.get(piece)
+        if cached is not None:
+            self._piece_cache.move_to_end(piece)
+            return cached
+        word = self._compute_piece(piece)
+        self._piece_cache[piece] = word
+        if len(self._piece_cache) > 32768:
+            self._piece_cache.popitem(last=False)
+        return word
+
+    def _compute_piece(self, piece):
+        word = tuple(piece)
+        while len(word) > 1:
+            choices = ((self.ranks[p], p) for p in zip(word, word[1:]) if p in self.ranks)
+            selected = min(choices, default=None)
+            if selected is None:
+                break
+            rank, pair = selected
+            word = self._merge(word, pair, 260 + rank)
+        return word
 
     def decode(self, ids, errors='strict'):
         if any(i < 0 or i >= len(self.tokens) for i in ids):
