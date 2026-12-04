@@ -62,6 +62,7 @@ def test_colab_pins_dataset_and_generates_privately():
     assert 'warmup_tokens=warmup' in cells[-3] and 'cooldown_start=limit-cooldown' in cells[-3]
     assert "pointer_name='initial.json'" in cells[-1]
     assert 'automatic_validation_gate_passed' in cells[-1]
+    assert 'section_repeat_medians' in cells[-1] and 'value >= 0.50' in cells[-1]
     assert "'--include-test'" in cells[-1] and "'test_used_for_selection': False" in cells[-1]
     assert 'generated_text' in cells[-1] and "saved['tokens'] < limit" in cells[-1]
 

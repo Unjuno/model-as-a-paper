@@ -45,6 +45,26 @@ def test_initial_drive_reference_survives_later_commits(tmp_path):
         restore(drive, tmp_path/'unknown', pointer_name='../other.json')
 
 
+def test_snapshot_retention_keeps_initial_current_and_previous(tmp_path):
+    from shutil import copyfile
+    initial, first, second, third, drive = (
+        tmp_path/n for n in ('initial', 'first', 'second', 'third', 'drive'))
+    build_run(initial, steps=0, tokens=0)
+    build_run(first, steps=10, tokens=100)
+    build_run(second, steps=20, tokens=200)
+    build_run(third, steps=30, tokens=300)
+    initial_metadata = snapshot(initial, drive)
+    copyfile(drive/'committed.json', drive/'initial.json')
+    snapshot(first, drive)
+    snapshot(second, drive)
+    final_metadata = snapshot(third, drive)
+
+    retained = [path for path in drive.glob('snapshot-step-*') if path.is_dir()]
+    assert len(retained) == 3
+    assert restore(drive, tmp_path/'initial-restore', pointer_name='initial.json') == initial_metadata
+    assert restore(drive, tmp_path/'final-restore') == final_metadata
+
+
 @pytest.mark.parametrize('damage', ['delete', 'truncate'])
 def test_restore_rejects_damaged_committed_metrics_before_adopting_weights(tmp_path, damage):
     source, drive, restored = (tmp_path/name for name in ('source', 'drive', 'restored'))

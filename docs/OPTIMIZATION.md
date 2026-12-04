@@ -101,9 +101,11 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 
 Notebookでは216本pilotをGPU smoke専用とし、本学習は44,577,280パラメータの初期状態から開始する。pilot重みを引き継がないため、全件コーパスとのID・split対応が証明されない既存pilotによる混入を避け、初期checkpointも同じ全件run内で保存する。Drive run名は全件manifest・全学習設定・初期化方式を含むhashから作る。
 
+Drive上の保存は、一時ディレクトリへの全ファイルコピー、SHA-256照合、ディレクトリ確定、commit pointerの原子的切替の順に行う。pointer切替が完了した後だけ、初期・最新・直前の確定snapshot以外を削除する。転送やpointer切替が失敗した場合は前の確定点が残る。Driveの削除操作に失敗しても学習checkpointのcommitは成功扱いとし、古いsnapshotが余分に残るだけとなる。これにより長期runのoptimizer込みsnapshotが容量を際限なく消費するのを防ぐ。
+
 学習上限は採用trainの実ターゲット数一巡とする。確定train target数の1%をlinear warmup、最後の10%をlinear cooldownとする設定を追加した。旧10M-token pilot向けの10M warmup/50M cooldownを全コーパスへそのまま流用しないためである。これは学習率scheduleの科学的変更であり、全コーパスの品質は未検証。設定と累積tokenはcheckpointで固定され、同じ条件で再開する。
 
-全trainを消化した後、初期・本学習checkpointを同じ固定条件で全validation loss/BPBおよびvalidation上の要旨・導入・方法・考察続き生成に比較する。finite loss改善、非空出力、極端な4-gram反復の不在を機械screenし、文章例をNotebook出力とprivate Drive reportへ保存する。その後testを一度だけ最終診断として採点するが、test結果でcheckpointや設定は選ばない。評価進捗をDriveに保存し、再接続後にpaper単位で完了結果を再利用する。長期生成の一貫性は損失だけで合格扱いしない。
+全trainを消化した後、初期・本学習checkpointを同じ固定条件で全validation loss/BPBおよびvalidation上の要旨・導入・方法・考察続き生成に比較する。finite loss改善、非空出力、各section/temperatureの4-gram反復率中央値が0.50未満を機械screenし、文章例をNotebook出力とprivate Drive reportへ保存する。その後testを一度だけ最終診断として採点するが、test結果でcheckpointや設定は選ばない。評価進捗をDriveに保存し、再接続後にpaper単位で完了結果を再利用する。長期生成の一貫性は損失だけで合格扱いしない。
 
 ### 合成tokenによる性能診断
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import uuid
@@ -57,6 +58,10 @@ def snapshot(run, drive_run):
     run, drive_run = Path(run), Path(drive_run)
     metadata = verify(run)
     drive_run.mkdir(parents=True, exist_ok=True)
+    try:
+        previous_directory = json.loads((drive_run/'committed.json').read_text(encoding='utf-8')).get('directory')
+    except (OSError, json.JSONDecodeError, AttributeError, TypeError):
+        previous_directory = None
     lock = drive_run/'.colab-writer.lock'
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -84,12 +89,63 @@ def snapshot(run, drive_run):
                                     'sidecars':sidecars})+'\n')
                 f.flush(); os.fsync(f.fileno())
             os.replace(pointer_tmp, drive_run/'committed.json')
+            try:
+                _prune_superseded_snapshots(drive_run, previous_directory=previous_directory)
+            except OSError:
+                # Persistence already committed; a cleanup failure is not a failed save.
+                pass
             return metadata
         finally:
             if staging.exists(): shutil.rmtree(staging)
     finally:
         if fd is not None: os.close(fd)
         lock.unlink(missing_ok=True)
+
+
+def _prune_superseded_snapshots(drive_run, *, previous_directory=None):
+    """Keep the initial, current, and immediately previous committed snapshot.
+
+    This is deliberately called only after committed.json points at a fully
+    copied and verified snapshot. A failed or interrupted upload therefore
+    cannot delete the last usable checkpoint.
+    """
+    drive_run = Path(drive_run)
+    pattern = re.compile(r"snapshot-step-(\d{9})-[0-9a-f]{12}-[0-9a-f]{8}")
+    protected = set()
+    if (isinstance(previous_directory, str) and pattern.fullmatch(previous_directory)
+            and (drive_run/previous_directory).is_dir()):
+        protected.add(previous_directory)
+    for pointer_name in ("committed.json", "initial.json"):
+        pointer_path = drive_run/pointer_name
+        try:
+            pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+            name = pointer.get("directory")
+        except (OSError, json.JSONDecodeError, AttributeError, TypeError):
+            continue
+        if (isinstance(name, str) and pattern.fullmatch(name)
+                and (drive_run/name).is_dir()):
+            protected.add(name)
+
+    snapshots = []
+    for path in drive_run.iterdir():
+        match = pattern.fullmatch(path.name)
+        if not match or not path.is_dir() or path.is_symlink():
+            continue
+        try:
+            modified = path.stat().st_mtime_ns
+        except OSError:
+            continue
+        snapshots.append((int(match.group(1)), modified, path))
+    snapshots.sort(reverse=True)
+    protected.update(path.name for _, _, path in snapshots[:2])
+    for _, _, path in snapshots:
+        if path.name in protected:
+            continue
+        try:
+            shutil.rmtree(path)
+        except OSError:
+            # The committed and initial pointers remain valid if Drive refuses cleanup.
+            continue
 
 
 def _check_expected(metadata, pointer, expected_config, expected_tokenizer, expected_corpora):
