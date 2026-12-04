@@ -53,12 +53,17 @@ def test_colab_pins_dataset_and_generates_privately():
         ast.parse(cell)
     assert 'if not torch.cuda.is_available()' in cells[0]
     assert "'cee894837962fede5612cccf2a4c7cacf49b4c3a'" in cells[3] and 'DATA_REVISION == REVISION' in cells[3]
-    assert 'restore(BASE/' in cells[5] and 'PARENT_SHA' in cells[5]
+    assert 'PARENT = None' in cells[5]
+    assert 'restore(BASE/' not in cells[5] and 'PARENT_SHA' not in cells[5]
     assert 'observe_checkpoint(RUN, DRIVE_RUN)' in cells[-2]
     assert 'training_milestones(current, limit)' in cells[-2]
+    assert "initialization': 'from-scratch'" in cells[-3]
+    assert 'limit = one_pass if MAX_TRAIN_TOKENS is None else int(MAX_TRAIN_TOKENS)' in cells[-3]
+    assert 'warmup_tokens=warmup' in cells[-3] and 'cooldown_start=limit-cooldown' in cells[-3]
     assert "pointer_name='initial.json'" in cells[-1]
-    assert "if FINAL_MODEL_SELECTED:" in cells[-1] and "args.append('--include-test')" in cells[-1]
-    assert "output = DRIVE_RUN/" in cells[-1] and 'print(samples)' not in cells[-1]
+    assert 'automatic_validation_gate_passed' in cells[-1]
+    assert "'--include-test'" in cells[-1] and "'test_used_for_selection': False" in cells[-1]
+    assert 'generated_text' in cells[-1] and "saved['tokens'] < limit" in cells[-1]
 
 
 def test_persistent_corpora_are_namespaced_by_research_scope(tmp_path, monkeypatch):
