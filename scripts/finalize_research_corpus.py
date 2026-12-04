@@ -185,7 +185,7 @@ def finalize(work, prior_path, output, block_tokens):
         provenance=hashlib.sha256(json.dumps(material,sort_keys=True).encode()).hexdigest()
         staged=Path(tmp)/"corpus"
         manifest=pack(documents(),parent.tokenizer,staged,block_tokens,provenance,
-                      test_only=parent.manifest["test_only"])
+                      test_only=parent.manifest["test_only"], token_ids_verified=True)
         basis_counts = dict(db.execute(
             "SELECT research_basis_status, count(*) FROM read_parquet(?) GROUP BY research_basis_status",
             [str(staged/"records.parquet")],

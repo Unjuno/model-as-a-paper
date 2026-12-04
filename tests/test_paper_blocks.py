@@ -50,6 +50,32 @@ def test_paper_block_windows_cover_all_targets_and_verify_files(tmp_path):
             corrupt.blocks.read(spec["start"], spec["start"]+1)
 
 
+def test_verified_partition_pack_skips_redundant_full_token_scans(tmp_path, monkeypatch):
+    from scripts import pack_paper_blocks as blocks
+    tok = ByteBPE(capacity=300)
+    text = "Receipt verified paper text. " * 8
+    ids = np.asarray([tok.bos_id, *tok.encode(text), tok.eos_id])
+    rows = []
+    for split in ("train", "validation", "test"):
+        row_text = text + split
+        row = dict(paper_id=split, group_id=split, split=split, kind="paper",
+                   source_sha256=hashlib.sha256(row_text.encode()).hexdigest(), source_kind="arxiv",
+                   version="v1", license="CC-BY", source_repo="fixture", source_revision="fixed",
+                   source_file="000.parquet", research_basis="fixture receipt", research_basis_status="explicit-license",
+                   rights_jurisdiction="JP", license_conditions="attribution")
+        row_ids = np.asarray([tok.bos_id, *tok.encode(row_text), tok.eos_id])
+        rows.append((row, row_ids))
+    # finalize_research_corpus verifies the source receipts and tokenizer hash
+    # before passing token_ids_verified=True. This route avoids rescanning each
+    # memmap slice with np.max/np.min immediately before writing it a third time.
+    def unexpected_validation(*_args):
+        raise AssertionError("verified token partitions were redundantly scanned")
+    monkeypatch.setattr(blocks, "_validate_token_ids", unexpected_validation)
+    out = tmp_path / "verified"
+    blocks.pack(rows, tok, out, 1024, "receipt-bound", token_ids_verified=True)
+    assert Corpus(out).manifest["split_counts"]["train"] == 1
+
+
 def test_block_training_restores_partial_window_and_optimizer(tmp_path):
     data, _ = make_corpus(tmp_path)
     cfg = config()

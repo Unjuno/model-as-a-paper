@@ -27,7 +27,13 @@ RECORD_SCHEMA = pa.schema([
 ])
 
 
-def pack(papers, tokenizer, dest, block_tokens, provenance, *, test_only=False):
+def _validate_token_ids(ids, tokenizer):
+    if np.max(ids) >= len(tokenizer.tokens) or np.min(ids) < 0:
+        raise ValueError("invalid token in paper block")
+
+
+def pack(papers, tokenizer, dest, block_tokens, provenance, *, test_only=False,
+         token_ids_verified=False):
     if dest.exists() or block_tokens < 2:
         raise ValueError("a new output and a positive block capacity are required")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -60,8 +66,12 @@ def pack(papers, tokenizer, dest, block_tokens, provenance, *, test_only=False):
                             or r["split"] not in counts
                             or len(ids)<2 or ids[0]!=tokenizer.bos_id or ids[-1]!=tokenizer.eos_id):
                         raise ValueError("invalid paper or missing auditable rights basis")
-                    if np.max(ids) >= len(tokenizer.tokens) or np.min(ids) < 0:
-                        raise ValueError("invalid token in paper block")
+                    # The corpus finalizer may skip this scan only after it has
+                    # verified the SHA-256 receipts for every token partition
+                    # and bound them to this tokenizer. Generic callers retain
+                    # the defensive check by default.
+                    if not token_ids_verified:
+                        _validate_token_ids(ids, tokenizer)
                     if sink is None or (current and current+len(ids)>block_tokens):
                         finish_block()
                         sink = (blocks/f"tokens-{len(specs):06d}.bin").open("xb")
