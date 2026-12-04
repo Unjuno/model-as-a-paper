@@ -136,7 +136,8 @@ class Trainer:
         self.compile_model = bool(compile_model)
         self.forward_model = torch.compile(self.model) if self.compile_model else self.model
         self.optimizer = torch.optim.AdamW(self.model.optimizer_groups(cfg.weight_decay),
-                                          lr=cfg.learning_rate, betas=(0.9, 0.95), eps=1e-8)
+                                          lr=cfg.learning_rate, betas=(0.9, 0.95), eps=1e-8,
+                                          fused=self.device.type == 'cuda')
         self.scaler = torch.amp.GradScaler('cuda', enabled=self.device.type == 'cuda' and cfg.precision == 'fp16')
         self.counters = dict(steps=0, tokens=0, new_tokens=0, replay_tokens=0)
         self.streams = {}; self.parent_checkpoint_sha256 = None

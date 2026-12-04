@@ -61,6 +61,32 @@ def test_trainer_rejects_emulated_bf16_without_native_support(tmp_path, monkeypa
                 device='cuda', allow_test_data=True)
 
 
+@pytest.mark.parametrize(('device', 'expected_fused'), [('cpu', False), ('cuda', True)])
+def test_trainer_uses_fused_adamw_only_for_cuda(device, expected_fused, tmp_path, monkeypatch):
+    d = build(tmp_path)
+    cfg = config(precision='fp32')
+    original_adamw = torch.optim.AdamW
+    seen = []
+
+    def recording_adamw(*args, **kwargs):
+        seen.append(kwargs.get('fused', False))
+        # Keep this constructor test runnable on CPU-only CI; the RTX GPU path
+        # is exercised separately by the real CUDA qualification.
+        kwargs.pop('fused', None)
+        return original_adamw(*args, **kwargs)
+
+    monkeypatch.setattr(torch.optim, 'AdamW', recording_adamw)
+    if device == 'cuda':
+        monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+        monkeypatch.setattr(torch, 'manual_seed', lambda seed: None)
+        monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *args, **kwargs: self)
+
+    trainer = Trainer(Corpus(d), ModelConfig(**cfg['model']), TrainConfig(**cfg['training']),
+                      device=device, allow_test_data=True)
+
+    assert seen == [expected_fused]
+
+
 def test_resume_bitwise_matches_uninterrupted_cpu_run(tmp_path):
     d = build(tmp_path); cfg = config()
     train(cfg, d, tmp_path/'full', steps=8, seconds=120, allow_test_data=True)

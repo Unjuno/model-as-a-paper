@@ -97,6 +97,12 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 
 同じT4で以前実行した10M-token pilotは保存設定がBF16・microbatch 1（accumulation 8）、中央値5,474 tokens/sだった。PyTorch 2.14の`is_bf16_supported()`は`including_emulation=True`が既定なので、native-only確認には`False`を渡す必要がある（[PyTorch 2.14 API](https://docs.pytorch.org/docs/2.14/generated/torch.cuda.is_bf16_supported.html)）。実測T4はnative BF16非対応のため、この旧runはnative BF16の結果ではない。新しいColab Notebookはnative BF16だけを選び、T4ではFP16を使用する。共通の`preflight`と`Trainer`もBF16エミュレーションをnative supportと誤認しないよう変更し、2件のRED→GREEN回帰テストを追加した。約5.1倍の差は精度とmicrobatchを同時に変えた過去runとの比較なので、どちらか一方の効果とは解釈しない。
 
+### RTX 4060でのfused AdamW比較（2026-12-05）
+
+ローカルRTX 4060 8 GiB、PyTorch 2.10.0+cu130、native BF16、同一の270-paper train-only pilotで、sequence length 512、microbatch 8、gradient accumulation 1、4,096 targets/updateを固定した。eager AdamWとfused AdamWをABBA順に2回ずつ、各30測定更新（各3 warm-up更新）で比較した。中央値は21,244対22,049 tokens/sでfusedが3.8%高く、ピーク割当は3,864.6対3,856.9 MiB。全損失・勾配は有限だった。fused実装はCUDAでのみ使い、CPUは従来の非fused経路を保つ。RED→GREENのCPU/CUDA分岐テストを追加し、全CPUテスト125件が成功した。
+
+これはRTX 4060上の短いpilot比較であり、Colab T4/L4や長期runの速度改善率ではない。重み更新の丸め差と品質は未評価なので、全コーパスvalidationで損失と生成品質を追跡する。チェックポイント保存・Drive転送・validationを含まないため、全件完了時間には直接換算しない。
+
 ### Colab長期runのI/O設定
 
 `notebooks/train_colab.ipynb`は、実測したL4/T4でmicrobatch 8を使い、1更新4,096 targetsを維持する。ローカルcheckpointは2,000更新または300秒ごと、Driveへの確定は少なくとも900秒ごとの次checkpoint、validationは1,000更新ごとにした。学習データ・系列長・optimizer・有効batchは変わらない。L4実測速度では2,000更新は約131秒相当だが、長期runの保存・評価を含む速度改善率はまだ実測していない。Colab Proの実行時間・GPU割当は変動するため、1回10時間で区切り、Drive checkpointから再開する。Colabは一般に最大12時間で、利用枠により早く終了し得ると案内している。[Google Colab FAQ](https://research.google.com/colaboratory/faq.html#resource-limits)。
