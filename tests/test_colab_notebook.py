@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import tempfile
+import pytest
 
 
 def code_cells():
@@ -89,18 +90,33 @@ def test_persistent_corpora_are_namespaced_by_research_scope(tmp_path, monkeypat
     inventory.write_text('{}', encoding='utf-8')
     monkeypatch.setattr(data, 'ensure_previous', lambda _work: previous)
     monkeypatch.setattr(data, 'prepare_index', lambda *_args: (inventory, scope))
-    monkeypatch.setattr(data, 'release_audit', lambda _path, _pilot: {})
+    audit_fails = {'value': False}
+
+    def audit(_path, _pilot):
+        if audit_fails['value']:
+            raise RuntimeError('injected corpus audit failure')
+        return {}
+
+    monkeypatch.setattr(data, 'release_audit', audit)
 
     pilot = drive/('qualification-corpus-'+'a'*12)
     full = drive/('training-corpus-'+'a'*12)
     pilot.mkdir(); (pilot/'manifest.json').write_text('{}', encoding='utf-8')
     full.mkdir(); (full/'manifest.json').write_text('{}', encoding='utf-8')
     (full/'research_audit.json').write_text('{}', encoding='utf-8')
+    partitions = drive/('token-partitions-'+'a'*12)
+    partitions.mkdir(); (partitions/'generated-token-partition.bin').write_bytes(b'generated intermediate')
     (drive/'qualification-corpus-v2').mkdir()
     (drive/'training-corpus').mkdir()
 
     assert data.ensure_pilot(work, drive) == pilot
+    audit_fails['value'] = True
+    with pytest.raises(RuntimeError, match='injected corpus audit failure'):
+        data.ensure_full(work, drive)
+    assert partitions.exists()
+    audit_fails['value'] = False
     assert data.ensure_full(work, drive) == full
+    assert not partitions.exists()
 
 
 def test_observation_points_resume_at_the_next_distinct_token_target():
@@ -108,3 +124,21 @@ def test_observation_points_resume_at_the_next_distinct_token_target():
     assert list(training_milestones(0, 20_000_000)) == [10_000_000, 20_000_000]
     assert list(training_milestones(100_000_000, 1_000_000_000)) == [500_000_000, 1_000_000_000]
     assert list(training_milestones(500_000_000, 500_000_000)) == []
+
+
+def test_verified_partition_cleanup_failure_keeps_the_corpus_usable(tmp_path, monkeypatch, capsys):
+    from scripts import colab_paper_data as data
+
+    partitions = tmp_path/'token-partitions'
+    partitions.mkdir()
+    marker = partitions/'generated-partition.bin'
+    marker.write_bytes(b'generated intermediate')
+
+    def fail_cleanup(_path):
+        raise PermissionError('injected Drive cleanup failure')
+
+    monkeypatch.setattr(data.shutil, 'rmtree', fail_cleanup)
+    data._cleanup_verified_partitions(partitions)
+
+    assert marker.is_file()
+    assert 'Could not remove verified intermediate partitions' in capsys.readouterr().out

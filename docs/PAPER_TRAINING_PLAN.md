@@ -121,6 +121,8 @@ python -m scripts.compare_validation_passages --earlier "$PARENT_RUN" --earlier-
 
 途中まで作成した`body-screen-v1`のpartitionをそのまま再利用する場合は、finalize前に保留行だけ現行ゲートで再審査する。新規に現行ゲートでtokenizeしたpartitionには実行しない。
 
+Colab Notebookは50 shard分のDrive token-partitionを保持して再開できるようにし、最終corpusをcommitして`release_audit`が成功した後だけ中間partitionを削除する。corpus確定や監査に失敗した場合はpartitionを残して再実行可能とする。削除に失敗しても監査済みcorpusは有効なまま利用でき、Drive容量を余分に使った旨を表示する。
+
 ```bash
 python -m scripts.review_research_partitions --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope-japan/research_scope.json --tokenizer "$CORPUS/tokenizer.json" --scratch "$SCRATCH" --work artifacts/token-partitions
 ```

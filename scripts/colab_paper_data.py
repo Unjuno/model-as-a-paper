@@ -161,12 +161,13 @@ def ensure_full(work, drive_data, evidence=None):
     inventory_file,scope_file=prepare_index(work,previous,evidence)
     scope=json.loads(scope_file.read_text())
     target=drive_data/("training-corpus-"+scope["index_sha256"][:12])
+    partitions=drive_data/("token-partitions-"+scope["index_sha256"][:12])
     if (target/"manifest.json").is_file() and (target/"research_audit.json").is_file():
         release_audit(target, False)
+        _cleanup_verified_partitions(partitions)
         return target
     inventory=json.loads(inventory_file.read_text())
     index=scope_file.parent/scope["index_file"]
-    partitions=drive_data/("token-partitions-"+scope["index_sha256"][:12])
     partitions.mkdir(parents=True,exist_ok=True)
     receipts=[]
     tokenizer_hash = Corpus(previous).tokenizer.fingerprint
@@ -206,4 +207,17 @@ def ensure_full(work, drive_data, evidence=None):
     # only needs one source shard and its working token partition at a time.
     finalize(partitions,previous,target,8*1024**2)
     release_audit(target, False)
+    _cleanup_verified_partitions(partitions)
     return target
+
+
+def _cleanup_verified_partitions(path):
+    """Remove only generated token partitions after the final corpus passes audit."""
+    if not path.exists():
+        return
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        # The durable corpus is already verified; a Drive cleanup failure must
+        # not make the valid training data appear unusable.
+        print(f"Could not remove verified intermediate partitions at {path}: {exc}", flush=True)
