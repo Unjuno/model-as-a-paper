@@ -102,7 +102,7 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 | FP16 eager、microbatch 8 | 32,768 | 55,424 | 3,058.3 MiB |
 | FP16 `torch.compile`、microbatch 8 | 4,096 | 63,051 | 2,376.2 MiB |
 
-32,768 tokens/updateはL4 eager比で19.1%速いだけでoptimizer更新間隔を8倍にするため、品質検証なしに採用しない。2026-12-04 14:30 JST時点でv1 partition 33/50 shardから得たtrainは57,580,292,285、validationは3,220,592,504、testは3,202,536,763 targets。screened本文は1,706,749/1,834,204候補。uint16 tokenファイル128.01GB、receipt済みpartition総量128.56GB。33 shard平均の単純外挿はtrain約87.24B targetsで、trainだけを更新する理想GPU時間はT4の以前の実測25,402 tokens/sで約39.8日、短時間L4 compiled速度62,522 tokens/sで約16.2日。全50 shardの実量ではなく、未完了17 shard・v2本文再審査・評価・Drive保存・再接続・割当変動を含まないstep-only推定である。
+32,768 tokens/updateはL4 eager比で19.1%速いだけでoptimizer更新間隔を8倍にするため、品質検証なしに採用しない。2026-12-04 15:23 JST時点でv1 partition 36/50 shardから得たtrainは62,597,456,778、validationは3,491,258,903、testは3,483,513,236 targets。screened本文は1,830,551/1,969,401候補。uint16 tokenファイル139.15GB、receipt済みpartition総量139.73GB。36 shard平均の単純外挿はtrain約86.94B targetsで、trainだけを更新する理想GPU時間はT4の以前の実測25,402 tokens/sで約39.6日、短時間L4 compiled速度62,522 tokens/sで約16.1日。全50 shardの実量ではなく、未完了14 shard・v2本文再審査・評価・Drive保存・再接続・割当変動を含まないstep-only推定である。
 
 集計と条件は[再現用JSON](l4_compile_pilot.json)に保存した。重み・生成本文は含めない。
 
@@ -117,5 +117,7 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 ### 実シャード先頭バッチのTokenizer比較
 
 固定リビジョンの`train-00033-of-00050.parquet`から実際の先頭64行を読み、スコープ照合・本文品質判定・近重複指紋計算を行った60論文（2,572,556 token ID）を、実行開始時の旧Tokenizer（commit `5a1ff33`、`finditer()`、文書間piece cacheなし）と現在版（`findall()`、piece cacheあり）で比較した。旧版4.946秒、現在版2.810秒で1.76倍速く、全token IDのSHA-256は両方`0bd40b9c11c046c3e435dd94ac5c72979c812fdec8a0ee6b957a3d69356592b8`で一致した。これは実シャードの1バッチだけのCPU前処理測定で、全50 shardの持続速度や学習GPU速度を示さない。現在の長時間tokenization workerは旧Tokenizerを起動時に読み込んでおり、この改善はその実行には反映されない。
+
+さらに文書内cacheを64 UTF-8 bytes以下の正規表現一致文字列で引くようにし、繰り返し単語や空白の再UTF-8化を省いた。64 bytesを超える一致は元の64-byte分割とbytes片cacheを維持する。旧Tokenizer（commit `5a1ff33`）と最終版を同じ60論文・同じ保存済みシャード列でABBA順に各2回測ると、旧版3.6989/3.4521秒、最終版1.2127/1.2742秒で中央値比2.875倍。各論文ごとのBOS/EOS付き全2,572,674 IDsは保存済み範囲と完全一致し、SHA-256は`6e35caefdab580bf5fc44b7bf778cb18dfefecc89dd910058d319b3384e8570d`。回帰テストはUnicode、64-byte境界、長い反復、無効サロゲート、cache上限を含む。これはCPU前処理1バッチの測定で、同時に他のtokenization workerが稼働していた。全50 shardや学習GPUへの速度外挿はしない。起動済みworkerには反映されない。
 
 2026-12-04 15:07 JSTの読み取り専用`py-spy`スタック採取では、稼働中8 workerすべてが`ByteBPE.encode`内でGILを保持していた。同時点で完了レシートは33/50、作業中8 shardの一時出力は0 bytesだった。これは観測時点でのCPUトークナイズ律速を示すが、現在処理中の論文や完了時刻までは示さない。起動済みworkerへ後からTokenizer変更を適用できないため、測定した改善はこの実行の残り処理には反映されない。

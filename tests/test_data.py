@@ -73,6 +73,30 @@ def test_bpe_reuses_pieces_across_documents_with_identical_token_ids():
     assert tok.piece_encodes == first_document_encodes
 
 
+def test_bpe_repeated_regex_matches_skip_redundant_utf8_encoding(monkeypatch):
+    from model_as_a_paper import tokenizer as tokenizer_module
+
+    class TrackedText(str):
+        encode_calls = 0
+
+        def encode(self, *args, **kwargs):
+            type(self).encode_calls += 1
+            return super().encode(*args, **kwargs)
+
+    class FixedMatches:
+        def findall(self, _text):
+            return [TrackedText('alpha'), TrackedText(' '),
+                    TrackedText('alpha')]
+
+    monkeypatch.setattr(tokenizer_module, '_PATTERN', FixedMatches())
+    tok = ByteBPE()
+
+    actual = tok.encode('ignored input')
+
+    assert actual == [*b'alpha alpha']
+    assert TrackedText.encode_calls == 2
+
+
 def test_bpe_piece_cache_matches_uncached_reference_for_unicode_and_long_pieces():
     import random
     from model_as_a_paper.tokenizer import pieces

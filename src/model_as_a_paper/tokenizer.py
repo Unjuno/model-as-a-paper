@@ -98,14 +98,26 @@ class ByteBPE:
     def encode(self, text):
         result = []
         cache = {}
-        for piece in pieces(text):
-            if piece in cache:
-                result.extend(cache[piece])
+        for text_piece in _PATTERN.findall(text):
+            cached = cache.get(text_piece)
+            if cached is not None:
+                result.extend(cached)
                 continue
-            word = self._encode_piece(piece)
-            if len(cache) < 32768:
-                cache[piece] = word
-            result.extend(word)
+            raw = text_piece.encode('utf-8', errors='strict')
+            if len(raw) <= 64:
+                word = self._encode_piece(raw)
+                if len(cache) < 32768:
+                    cache[text_piece] = word
+                result.extend(word)
+                continue
+            for start in range(0, len(raw), 64):
+                piece = raw[start:start + 64]
+                word = cache.get(piece)
+                if word is None:
+                    word = self._encode_piece(piece)
+                    if len(cache) < 32768:
+                        cache[piece] = word
+                result.extend(word)
         return result
 
     def _encode_piece(self, piece):
