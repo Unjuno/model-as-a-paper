@@ -102,6 +102,6 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 | FP16 eager、microbatch 8 | 32,768 | 55,424 | 3,058.3 MiB |
 | FP16 `torch.compile`、microbatch 8 | 4,096 | 63,051 | 2,376.2 MiB |
 
-32,768 tokens/updateはL4 eager比で19.1%速いだけでoptimizer更新間隔を8倍にするため、品質検証なしに採用しない。2026-12-04時点でv1 partition 15/50 shardから得たtrainは27,403,817,431 targets。単純外挿は約91.3B targetsであり、短時間L4 compiled速度を当てると約16.9日、T4の以前の実データ速度25,402 tokens/sでは約41.6日となる。これはGPU stepだけの理想値で、v2本文再審査後の実量、評価、Drive保存、再接続、割当変動を含まない。
+32,768 tokens/updateはL4 eager比で19.1%速いだけでoptimizer更新間隔を8倍にするため、品質検証なしに採用しない。2026-12-04時点でv1 partition 17/50 shardから得たtrainは30,930,084,520 targets、保存済みuint16 tokenファイルは68.8 GB。単純外挿は約91.0B targetsであり、短時間L4 compiled速度を当てると約16.8日、T4の以前の実データ速度25,402 tokens/sでは約41.4日となる。これはGPU stepだけの理想値で、v2本文再審査後の実量、評価、Drive保存、再接続、割当変動を含まない。
 
 集計と条件は[再現用JSON](l4_compile_pilot.json)に保存した。重み・生成本文は含めない。
