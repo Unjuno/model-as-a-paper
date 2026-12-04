@@ -222,3 +222,18 @@ def test_finalizer_u16_decoder_matches_tokenizer_and_rejects_invalid_views():
         _decode_u16(tokenizer, ids.astype(np.uint8))
     with pytest.raises(ValueError, match="unknown or unused token ID"):
         _decode_u16(tokenizer, np.asarray([300], dtype="<u2"))
+
+
+def test_finalizer_token_map_cache_has_phase_specific_bound(tmp_path):
+    np = pytest.importorskip("numpy")
+    from scripts.finalize_research_corpus import _token_mapping_cache
+
+    for i in range(3):
+        folder = tmp_path/f"train-{i:05d}-of-00003"
+        folder.mkdir()
+        np.asarray([i + 1], dtype="<u2").tofile(folder/"tokens.bin")
+
+    mapping = _token_mapping_cache(tmp_path, maxsize=1)
+    assert [int(mapping(f"train-{i:05d}-of-00003.parquet")[0]) for i in range(3)] == [1, 2, 3]
+    assert mapping.cache_info().maxsize == 1
+    assert mapping.cache_info().currsize == 1

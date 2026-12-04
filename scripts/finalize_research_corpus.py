@@ -30,6 +30,15 @@ def _decode_u16(tokenizer, ids):
     return b"".join(map(tokenizer.tokens.__getitem__, ids.tolist())).decode("utf-8")
 
 
+def _token_mapping_cache(work, maxsize):
+    """Cache source token maps with a phase-specific, explicit memory bound."""
+    @lru_cache(maxsize=maxsize)
+    def mapping(source, recovered=False):
+        root = work/"reviewed" if recovered else work
+        return np.memmap(root/Path(source).stem/"tokens.bin",dtype="<u2",mode="r")
+    return mapping
+
+
 def finalize(work, prior_path, output, block_tokens):
     if output.exists():
         raise FileExistsError(output)
@@ -125,10 +134,9 @@ def finalize(work, prior_path, output, block_tokens):
         locations = {h:(f,int(start),int(end),bool(recovered)) for h,f,start,end,recovered in db.execute(
             "SELECT source_sha256, source_file, start, \"end\", recovered FROM screened"
         ).fetchall()}
-        @lru_cache(maxsize=12)
-        def mapping(source, recovered=False):
-            root = work/"reviewed" if recovered else work
-            return np.memmap(root/Path(source).stem/"tokens.bin",dtype="<u2",mode="r")
+        # Similarity comparisons jump between partitions, so this phase needs
+        # a modest multi-map cache.
+        mapping = _token_mapping_cache(work, maxsize=12)
         @lru_cache(maxsize=32)
         def grams_for(h):
             if h in old:
@@ -170,6 +178,19 @@ def finalize(work, prior_path, output, block_tokens):
             f.flush()
             os.fsync(f.fileno())
         os.replace(f.name, review)
+
+        # Packing consumes partitions in order. Drop the comparison caches and
+        # DuckDB's temporary tables before opening the sequential pack stream.
+        # The active finalizer that already passed pair checks is unaffected;
+        # subsequent runs hold at most one source memmap during packing.
+        grams_for.cache_clear()
+        mapping.cache_clear()
+        locations.clear()
+        old.clear()
+        del pairs
+        db.close()
+        mapping = _token_mapping_cache(work, maxsize=1)
+
         def documents():
             # The sampler subsequently permutes windows in bounded groups. A
             # document's positions stay contiguous across the physical pack.
@@ -186,10 +207,11 @@ def finalize(work, prior_path, output, block_tokens):
         staged=Path(tmp)/"corpus"
         manifest=pack(documents(),parent.tokenizer,staged,block_tokens,provenance,
                       test_only=parent.manifest["test_only"], token_ids_verified=True)
-        basis_counts = dict(db.execute(
-            "SELECT research_basis_status, count(*) FROM read_parquet(?) GROUP BY research_basis_status",
-            [str(staged/"records.parquet")],
-        ).fetchall())
+        with duckdb.connect() as audit_db:
+            basis_counts = dict(audit_db.execute(
+                "SELECT research_basis_status, count(*) FROM read_parquet(?) GROUP BY research_basis_status",
+                [str(staged/"records.parquet")],
+            ).fetchall())
         result=dict(**material, revision=report["revision"], scope_sha256=report["scope_sha256"],
                     corpus_sha256=sha256(staged/"manifest.json"), split_counts=manifest["split_counts"],
                     research_basis_counts=basis_counts,
