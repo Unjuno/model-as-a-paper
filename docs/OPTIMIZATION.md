@@ -118,7 +118,7 @@ Drive上の保存は、一時ディレクトリへの全ファイルコピー、
 | FP16 eager、microbatch 8 | 32,768 | 55,424 | 3,058.3 MiB |
 | FP16 `torch.compile`、microbatch 8 | 4,096 | 63,051 | 2,376.2 MiB |
 
-32,768 tokens/updateはL4 eager比で19.1%速いだけでoptimizer更新間隔を8倍にするため、品質検証なしに採用しない。2026-12-04 15:32 JST時点でv1 partition 38/50 shardから得たtrainは65,912,264,503、validationは3,674,504,732、testは3,661,958,806 targets。screened本文は1,911,891/2,059,366候補。uint16 tokenファイル146.50GB、receipt済みpartition総量147.11GB。38 shard平均の単純外挿はtrain約86.73B targetsで、trainだけを更新する理想GPU時間はT4の以前の実測25,402 tokens/sで約39.5日、短時間L4 compiled速度62,522 tokens/sで約16.1日。全50 shardの実量ではなく、未完了12 shard・v2本文再審査・評価・Drive保存・再接続・割当変動を含まないstep-only推定である。
+32,768 tokens/updateはL4 eager比で19.1%速いだけでoptimizer更新間隔を8倍にするため、品質検証なしに採用しない。2026-12-04に全50 shardのv1 partitionを確定した。候補2,844,004本のうちscreened本文2,621,457本。trainは86,618,253,468、validationは4,824,872,981、testは4,798,834,765 targets。uint16 tokenファイルは192,489,165,342 bytes、recordsを含むv1 partitionは193,330,357,767 bytes。screened本文の元UTF-8総量は219,521,168,137 bytes。trainだけを更新する理想step時間は以前のT4実測25,402 tokens/sで約39.5日、短時間L4 compiled速度62,522 tokens/sで約16.0日。これはv1実量を使った単純除算で、本文v2再審査・近重複除外・評価・Drive保存・再接続・割当変動を含まない。v2後に採用token数と計画を更新する。
 
 集計と条件は[再現用JSON](l4_compile_pilot.json)に保存した。重み・生成本文は含めない。
 
