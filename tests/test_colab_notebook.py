@@ -67,6 +67,15 @@ def test_colab_pins_dataset_and_generates_privately():
     assert 'generated_text' in cells[-1] and "saved['tokens'] < limit" in cells[-1]
 
 
+def test_compile_is_enabled_only_for_measured_colab_gpu_precision_pairs():
+    source = code_cells()[5]
+    assert "device.name == 'NVIDIA L4'" in source
+    assert "device.name == 'Tesla T4'" in source
+    assert "str(torch.__version__) == '2.14.1+cu130'" in source
+    assert "PRECISION == 'bf16'" in source
+    assert "PRECISION == 'fp16'" in source
+
+
 def test_persistent_corpora_are_namespaced_by_research_scope(tmp_path, monkeypatch):
     from scripts import colab_paper_data as data
 

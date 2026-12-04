@@ -126,3 +126,7 @@ python -m scripts.review_research_partitions --inventory "artifacts/paper-text/$
 ```
 
 旧runのSHA-256は10万時点が `66cfda5ef0feb10ef3e533136d57b57fb8c2c718609a9285767249c2a69f95b0`、1,000万時点が `38ab3a2af87179daf1d6572a4c125319c34ea1bb408cb6aa5842ab8e5adda879`。凍結した全体の候補索引は `f7d100af819d2b47aba41ededb214302a5e85c28eff60b47d15638d81dda2d5c`。本文・重み・生の生成結果は個人のDriveに保管する。
+
+### 更新: T4上のcompile + fused optimizer速度計測
+
+Notebookのsource pin `7c87b0c73fae0f047b6924105ea7b5134d6c2dc6`でT4、FP16、4,096 targets/updateのeager/compileを同一ABBA条件で測定した。GPU fused AdamWを両条件に適用し、compileは42,794 tokens/s、eagerは29,273 tokens/sだった。約46.2%の短期速度差により、重複隔離前の91.69B train target上限を単純換算した理想step時間は24.8日まで下がる。これは全コーパスの持続速度ではなく、checkpoint/validation/Drive転送を含まず、全件pack監査とCU残高も未確定なので全量runの完了保証ではない。設定詳細とABBA各runは[OPTIMIZATION.md](OPTIMIZATION.md)に記録した。実測の差分をNotebook既定に反映したが、全コーパスでのloss/継続生成品質はまだ未検証である。

@@ -97,6 +97,17 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 
 同じT4で以前実行した10M-token pilotは保存設定がBF16・microbatch 1（accumulation 8）、中央値5,474 tokens/sだった。PyTorch 2.14の`is_bf16_supported()`は`including_emulation=True`が既定なので、native-only確認には`False`を渡す必要がある（[PyTorch 2.14 API](https://docs.pytorch.org/docs/2.14/generated/torch.cuda.is_bf16_supported.html)）。実測T4はnative BF16非対応のため、この旧runはnative BF16の結果ではない。新しいColab Notebookはnative BF16だけを選び、T4ではFP16を使用する。共通の`preflight`と`Trainer`もBF16エミュレーションをnative supportと誤認しないよう変更し、2件のRED→GREEN回帰テストを追加した。約5.1倍の差は精度とmicrobatchを同時に変えた過去runとの比較なので、どちらか一方の効果とは解釈しない。
 
+### Colab T4でのtorch.compile比較（2026-12-05）
+
+Notebookがpinする最新commit `7c87b0c73fae0f047b6924105ea7b5134d6c2dc6`をColab Tesla T4 Standard、PyTorch 2.14.1+cu130で実行した。270-paper train-only pilot、FP16、sequence length 512、microbatch 8、4,096 targets/updateを固定し、CUDA fused AdamWを両条件で使ってeager/compiled/compiled/eagerのABBA順に比較した。各runは初回step・compile起動を含み、その後2 warmup更新、20測定更新を行った。44,577,280パラメータを維持し、全測定lossとgradient normは有限だった。
+
+| 実行方式 | 1回目のstep | 定常step中央値 | 定常tokens/s中央値 | peak VRAM |
+|---|---:|---:|---:|---:|
+| eager | 1.397 s / 0.158 s | 0.14025 s / 0.13961 s | 29,206 / 29,339 | 2,870.2 / 2,870.8 MiB |
+| `torch.compile` | 46.35 s / 0.099 s | 0.09591 s / 0.09552 s | 42,709 / 42,879 | 2,375.4 / 2,375.4 MiB |
+
+ABBA条件内の中央値はeager 29,273、compiled 42,794 tokens/sでcompiledが46.2%高かった。compile起動込みのrunでは約45秒の追加起動を、定常約1,017更新（約4.2M targets）で取り戻す。重複隔離前のtrain target上限91,689,263,985を固定した単純換算はeager約36.25日、compiled約24.80日（約11.45日短縮）。保存・途中評価・全validation/test・Drive I/O・GPU速度変動を含まないため、完走予測ではない。compileはこの速度pilotでvalidation品質を評価していない。NotebookはPyTorch 2.14.1+cu130のT4/FP16条件に限ってcompileを選び、他GPU/版は実測した組合せがないためeagerを使う。
+
 ### RTX 4060でのfused AdamW比較（2026-12-05）
 
 ローカルRTX 4060 8 GiB、PyTorch 2.10.0+cu130、native BF16、同一の270-paper train-only pilotで、sequence length 512、microbatch 8、gradient accumulation 1、4,096 targets/updateを固定した。eager AdamWとfused AdamWをABBA順に2回ずつ、各30測定更新（各3 warm-up更新）で比較した。中央値は21,244対22,049 tokens/sでfusedが3.8%高く、ピーク割当は3,864.6対3,856.9 MiB。全損失・勾配は有限だった。fused実装はCUDAでのみ使い、CPUは従来の非fused経路を保つ。RED→GREENのCPU/CUDA分岐テストを追加し、全CPUテスト125件が成功した。
