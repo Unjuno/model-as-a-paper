@@ -48,6 +48,19 @@ def test_training_reduces_loss_and_fresh_run_refuses_overwrite(tmp_path):
         train(cfg, d, tmp_path/'run', steps=2, seconds=120, allow_test_data=True)
 
 
+def test_trainer_rejects_emulated_bf16_without_native_support(tmp_path, monkeypatch):
+    d = build(tmp_path)
+    cfg = config(precision='bf16')
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'is_bf16_supported',
+                        lambda including_emulation=True: including_emulation)
+    monkeypatch.setattr(torch.nn.Module, 'to', lambda self, *args, **kwargs: self)
+
+    with pytest.raises(ValueError, match='lacks native BF16 support'):
+        Trainer(Corpus(d), ModelConfig(**cfg['model']), TrainConfig(**cfg['training']),
+                device='cuda', allow_test_data=True)
+
+
 def test_resume_bitwise_matches_uninterrupted_cpu_run(tmp_path):
     d = build(tmp_path); cfg = config()
     train(cfg, d, tmp_path/'full', steps=8, seconds=120, allow_test_data=True)

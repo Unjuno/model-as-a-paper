@@ -91,6 +91,12 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 
 この比較では科学的設定・有効batch・Tokenizer・分割を変えず、実行時だけcompiled/eagerを切り替えた。checkpointは非compiledモデルの重みを保存し、実行方式はmetricsとruntime metadataに記録する。CPUの再開テストでcompiled→eagerの継続も確認した。NotebookはこのL4/PyTorch/CUDA組合せに限りcompileを既定にし、他GPUまたは異なるPyTorch版ではeagerを使う。長期runでも損失・有限性・生成反復を監視し、問題が出たら同じcheckpointからeagerで再開できる。
 
+### Colab T4のmicrobatch 8/FP16実論文pilot計測（2026-12-05）
+
+指定したColab ProアカウントでT4 Standardを割り当て、source commit `41cdf820bd6c0dfe00f946719fe22c9547204c42`、PyTorch 2.14.1+cu130、CUDA 13.0、compute capability 7.5で20更新を実行した。50 shardを調査した270本pilotのtrain splitのみを使い、sequence length 512、microbatch 8、accumulation 1、4,096 targets/update、FP16/eagerを測った。optimizer状態110項目、重み変化、全loss・gradientの有限性を確認し、44,577,280パラメータを維持した。中央値は27,700 tokens/s（0.147868秒/update）、ピーク割当VRAMは2,870.1 MiB。最初のstepは1.34秒だった。チェックポイント保存、Drive転送、validationは計測に含めず、全コーパスの品質や持続速度を示す値ではない。
+
+同じT4で以前実行した10M-token pilotは保存設定がBF16・microbatch 1（accumulation 8）、中央値5,474 tokens/sだった。PyTorch 2.14の`is_bf16_supported()`は`including_emulation=True`が既定なので、native-only確認には`False`を渡す必要がある（[PyTorch 2.14 API](https://docs.pytorch.org/docs/2.14/generated/torch.cuda.is_bf16_supported.html)）。実測T4はnative BF16非対応のため、この旧runはnative BF16の結果ではない。新しいColab Notebookはnative BF16だけを選び、T4ではFP16を使用する。共通の`preflight`と`Trainer`もBF16エミュレーションをnative supportと誤認しないよう変更し、2件のRED→GREEN回帰テストを追加した。約5.1倍の差は精度とmicrobatchを同時に変えた過去runとの比較なので、どちらか一方の効果とは解釈しない。
+
 ### Colab長期runのI/O設定
 
 `notebooks/train_colab.ipynb`は、実測したL4/T4でmicrobatch 8を使い、1更新4,096 targetsを維持する。ローカルcheckpointは2,000更新または300秒ごと、Driveへの確定は少なくとも900秒ごとの次checkpoint、validationは1,000更新ごとにした。学習データ・系列長・optimizer・有効batchは変わらない。L4実測速度では2,000更新は約131秒相当だが、長期runの保存・評価を含む速度改善率はまだ実測していない。Colab Proの実行時間・GPU割当は変動するため、1回10時間で区切り、Drive checkpointから再開する。Colabは一般に最大12時間で、利用枠により早く終了し得ると案内している。[Google Colab FAQ](https://research.google.com/colaboratory/faq.html#resource-limits)。

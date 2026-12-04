@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
+import torch
 from test_training import build, config
 from model_as_a_paper.training import train, read_checkpoint
 from model_as_a_paper.readiness import preflight, benchmark, metrics_summary
@@ -20,6 +21,17 @@ def test_preflight_is_readonly_and_catches_test_data(tmp_path):
     assert result['trainable'] is True
     assert result['estimated_state_mib'] > 0
     assert set(x.name for x in tmp_path.iterdir()) == {'data', 'data.jsonl'}
+
+
+def test_preflight_rejects_emulated_bf16_without_native_support(tmp_path, monkeypatch):
+    d = build(tmp_path)
+    cfg = config(precision='bf16')
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'is_bf16_supported',
+                        lambda including_emulation=True: including_emulation)
+
+    with pytest.raises(ValueError, match='does not natively support BF16'):
+        preflight(cfg, d, device='cuda', allow_test_data=True)
 
 
 def test_preflight_rejects_update_holdout_from_parent(tmp_path):

@@ -67,8 +67,8 @@ def preflight(config, corpus_path, *, replay=None, parent=None, device='cpu',
     if actual_device.type == 'cuda':
         if not torch.cuda.is_available():
             raise ValueError('CUDA requested but unavailable')
-        if cfg.precision == 'bf16' and not torch.cuda.is_bf16_supported():
-            raise ValueError('CUDA GPU does not support BF16')
+        if cfg.precision == 'bf16' and not torch.cuda.is_bf16_supported(including_emulation=False):
+            raise ValueError('CUDA GPU does not natively support BF16')
     with torch.device('meta'):
         model = PaperLM(model_cfg)
     params = model.parameter_count()

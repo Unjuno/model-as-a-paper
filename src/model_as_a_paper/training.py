@@ -129,7 +129,8 @@ class Trainer:
         if self.device.type not in ('cpu', 'cuda'): raise ValueError('only cpu/cuda supported')
         if self.device.type == 'cuda':
             if not torch.cuda.is_available(): raise ValueError('CUDA requested but unavailable')
-            if cfg.precision == 'bf16' and not torch.cuda.is_bf16_supported(): raise ValueError('GPU lacks BF16 support')
+            if cfg.precision == 'bf16' and not torch.cuda.is_bf16_supported(including_emulation=False):
+                raise ValueError('GPU lacks native BF16 support')
         random.seed(cfg.seed); torch.manual_seed(cfg.seed)
         self.model = PaperLM(model_cfg).to(self.device)
         self.compile_model = bool(compile_model)
