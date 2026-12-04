@@ -74,9 +74,26 @@ GPUメモリが厳しい場合は**runtime only**の`--micro-batch-size 1`に変
 - `paper_text`のバージョンは追跡されない。訂正の厳密な時系列評価には使わない。
 - 科学的正確性・References実在性・真の忘却は専用の独立評価器が必要。
 
-## 7. Colab L4の実測候補（2026-12-04）
+## 7. Colab L4の実測最適化（2026-12-04）
 
-現行ソースcommit `1c4cc4a8c49ecc101ea6093223506519a3eb6ec5`、L4 22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータ、系列長512で計測した。固定token列を使い、各条件3更新をwarmup、続く10更新のstep中央値からtokens/sを算出した。これはCUDA演算性能の計測で、論文コーパス上の性能・損失・生成品質を示さない。
+L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確認した。最初の合成token計測はsource commit `1c4cc4a8c49ecc101ea6093223506519a3eb6ec5`、実論文比較は`239e384da3381293408f562ff5b35fda5f12bf60`を使用。合成token結果はCUDA性能の事前診断であり、最終判断には実論文pilotの比較を使う。
+
+### 実論文pilotでの同条件比較
+
+初期checkpointは10,000,000 tokens・2,442更新。利用したv2 pilotは論文のみでtrain 184本、validation 41本、test 45本。testは開かず、両runを同じ初期checkpointからBF16、sequence length 512、microbatch 8、4,096 tokens/update、learning rate 0.0006で20更新（各81,920 train targets）実行した。validationはFP32で41本すべて、1,490,875 targets・2,935 windowsを採点した。続き生成はvalidationの10箇所（abstract 3、introduction 3、methods 1、discussion 3）で、出力本文は私有Colab一時領域にのみ置き、公開集計には含めていない。
+
+| 実行方式 | 更新中央値 tokens/s | 初回step | peak VRAM | 学習loss（初→終） | 全validation NLL / BPB |
+|---|---:|---:|---:|---:|---:|
+| eager | 47,135 | 1.50 s | 2,870 MiB | 3.04691 → 2.95971 | 2.89317877 / 1.94968170 |
+| `torch.compile` | 62,522 | 36.14 s（compile込み） | 2,374 MiB | 3.04696 → 2.95955 | 2.89317842 / 1.94968146 |
+
+速度中央値は最初の2 stepを除外した。実論文データではcompiledがeagerより32.6%速く、peak VRAMは17.3%少なかった。JIT compileを含む初回stepは36.14秒で、短いsmoke runではこの起動費用を含めて判断する。validationのcompiled−eager差はNLL `-3.5e-7`、BPB `-2.4e-7`。10箇所のsection continuationの4-gram反復率中央値はcompiledとeagerで同一だった。greedy生成の反復は依然高く（section別0.67–0.85）、20更新をモデル品質の達成とみなさない。
+
+この比較では科学的設定・有効batch・Tokenizer・分割を変えず、実行時だけcompiled/eagerを切り替えた。checkpointは非compiledモデルの重みを保存し、実行方式はmetricsとruntime metadataに記録する。CPUの再開テストでcompiled→eagerの継続も確認した。NotebookはこのL4/PyTorch/CUDA組合せに限りcompileを既定にし、他GPUまたは異なるPyTorch版ではeagerを使う。長期runでも損失・有限性・生成反復を監視し、問題が出たら同じcheckpointからeagerで再開できる。
+
+### 合成tokenによる性能診断
+
+各条件3更新warmup後の10更新中央値。実論文pilotの品質判断には使わない。
 
 | 条件 | 有効tokens/update | median tokens/s | peak VRAM |
 |---|---:|---:|---:|
@@ -85,6 +102,6 @@ GPUメモリが厳しい場合は**runtime only**の`--micro-batch-size 1`に変
 | FP16 eager、microbatch 8 | 32,768 | 55,424 | 3,058.3 MiB |
 | FP16 `torch.compile`、microbatch 8 | 4,096 | 63,051 | 2,376.2 MiB |
 
-同一の4,096 tokens/updateでは、合成入力上の`torch.compile`がL4 eager比で約35.5%速かった。T4の以前の実データ短時間ベンチ25,402 tokens/sと比べると、L4 compiledの数値は約2.48倍だが、GPU間比較は入力・カーネル実行条件が同一でないため参考値にとどめる。コンパイル初回の待ち時間はstep速度から除外したが、その秒数は今回独立計測していない。
+32,768 tokens/updateはL4 eager比で19.1%速いだけでoptimizer更新間隔を8倍にするため、品質検証なしに採用しない。2026-12-04時点でv1 partition 15/50 shardから得たtrainは27,403,817,431 targets。単純外挿は約91.3B targetsであり、短時間L4 compiled速度を当てると約16.9日、T4の以前の実データ速度25,402 tokens/sでは約41.6日となる。これはGPU stepだけの理想値で、v2本文再審査後の実量、評価、Drive保存、再接続、割当変動を含まない。
 
-32,768 tokens/updateはL4 eagerの同条件比で約19.1%速いだけで、optimizer更新間隔を8倍にする。学習条件が変わるため、品質比較なしに採用しない。`torch.compile`も実論文入力で更新後の全validation損失・固定続き生成を比較していないため、本学習の既定値にはまだしない。実コーパスで速度・VRAM・損失を同じ初期checkpointから比較し、問題がない場合にNotebookへ適用する。
+集計と条件は[再現用JSON](l4_compile_pilot.json)に保存した。重み・生成本文は含めない。
