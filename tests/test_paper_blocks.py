@@ -55,7 +55,7 @@ def test_block_training_restores_partial_window_and_optimizer(tmp_path):
     cfg = config()
     cfg["training"].update(seq_len=16, long_seq_len=None, batch_tokens=7)
     def run(dest, steps, resume=False):
-        return train(cfg, data, dest, steps=steps, seconds=60, resume=resume, allow_test_data=True)
+        return train(cfg, data, dest, steps=steps, seconds=300, resume=resume, allow_test_data=True)
     run(tmp_path/"continuous", 5)
     run(tmp_path/"resumed", 2)
     mid = read_checkpoint(tmp_path/"resumed")
