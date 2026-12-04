@@ -113,3 +113,7 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 ### 正規表現piece走査のPython反復削減
 
 `pieces()`は同じコンパイル済みpatternで`finditer()`から`findall()`へ切り替える。match objectとPython generatorの反復を減らし、UTF-8化・64-byte境界分割・BPE mergeは変えない。旧`finditer()`実装との回帰比較ではpilot corpusの24万tokenをdecodeした584,699 UTF-8 bytesを3周し、719,961 token IDが完全一致（SHA-256 `a49038d7bd7dbdee982305c59dd5347e703b4e30b8e8a7aa4f6b52fe126cee22`）。壁時間は0.925秒から0.546秒（1.69倍）。Unicode、LaTeX、長いpiece、空白、改行の既存64-byte分割との一致は回帰テスト3件で確認した。短いpilot抜粋の測定であり、全文書・全50 shardの持続速度改善は未測定。既に起動したv1 workersには反映されない。
+
+### 実シャード先頭バッチのTokenizer比較
+
+固定リビジョンの`train-00033-of-00050.parquet`から実際の先頭64行を読み、スコープ照合・本文品質判定・近重複指紋計算を行った60論文（2,572,556 token ID）を、実行開始時の旧Tokenizer（commit `5a1ff33`、`finditer()`、文書間piece cacheなし）と現在版（`findall()`、piece cacheあり）で比較した。旧版4.946秒、現在版2.810秒で1.76倍速く、全token IDのSHA-256は両方`0bd40b9c11c046c3e435dd94ac5c72979c812fdec8a0ee6b957a3d69356592b8`で一致した。これは実シャードの1バッチだけのCPU前処理測定で、全50 shardの持続速度や学習GPU速度を示さない。現在の長時間tokenization workerは旧Tokenizerを起動時に読み込んでおり、この改善はその実行には反映されない。
