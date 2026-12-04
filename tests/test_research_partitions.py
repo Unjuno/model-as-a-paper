@@ -1,5 +1,6 @@
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -61,6 +62,66 @@ def test_tokenization_keeps_provenance_and_reviews_ambiguous_sources(tmp_path):
     assert record["research_basis_status"]=="explicit-license" and record["rights_reference"]=="fixture grant"
 
 
+def test_v2_review_pass_recovers_resolved_marker_variants_without_text_leakage(tmp_path):
+    pa=pytest.importorskip("pyarrow")
+    pytest.importorskip("duckdb")
+    import pyarrow.parquet as pq
+    from model_as_a_paper.tokenizer import ByteBPE
+    from scripts.inventory_paper_text import sha256
+    from scripts.review_research_partitions import review_shard
+    from scripts.tokenize_research_shards import SCHEMA
+
+    raw,scratch,work=tmp_path/"raw",tmp_path/"scratch",tmp_path/"work"
+    raw.mkdir();scratch.mkdir();work.mkdir()
+    name="train-00000-of-00001.parquet"
+    prose=" ".join(f"Observation {i} compares measured values with the predicted distribution." for i in range(240))
+    bodies=[
+        r"\documentclass{article}\begin{document}\section{Results}"+prose
+          +r"\begin{verbatim}\begin{document} sample \end{verbatim}"+prose
+          +r"\end{document}\end{document}",
+        r"\documentstyle{article}\title{Results}\section{Discussion}"+prose+r"\bye",
+        r"\begin{document}\section{Fallback}"+prose+r"\end{document}",
+    ]
+    resolutions=["single","resolved","fallback"]
+    source=[dict(paper_id=f"p{i}",text=bodies[i],license="fixture",resolution=resolutions[i])
+            for i in range(3)]
+    source_path=raw/name;pq.write_table(pa.Table.from_pylist(source),source_path)
+    (scratch/name).write_bytes(source_path.read_bytes())
+    index=tmp_path/"scope.parquet"
+    plan=[dict(paper_id=f"p{i}",group_id=f"g{i}",split=split,
+        text_sha256=hashlib.sha256(bodies[i].encode()).hexdigest(),basis="fixture",
+        basis_status="explicit-license",reference="grant",jurisdiction="fixture",
+        conditions="private",license="fixture",shard=name)
+        for i,split in enumerate(("train","validation","test"))]
+    pq.write_table(pa.Table.from_pylist(plan),index)
+    tok=ByteBPE(capacity=300);tok_path=tmp_path/"tokenizer.json";tok.save(tok_path)
+    entry=dict(file=name,upstream_bytes=source_path.stat().st_size,upstream_sha256=sha256(source_path))
+    scope=dict(source="fixture",revision="a"*40,index_sha256=sha256(index))
+    base=work/Path(name).stem;base.mkdir()
+    base_records=[]
+    for i,b in enumerate(bodies):
+        base_records.append(dict(paper_id=f"p{i}",group_id=f"g{i}",version=None,
+            source_sha256=hashlib.sha256(b.encode()).hexdigest(),license="fixture",source_repo="fixture",
+            source_revision=scope["revision"],source_file=f"paper_text/{name}",research_basis="fixture",
+            research_basis_status="explicit-license",rights_reference="grant",rights_jurisdiction="fixture",
+            license_conditions="private",kind="paper",split=plan[i]["split"],start=0,end=0,
+            quality="review_concatenated_files" if i==2 else "review_document_boundaries",
+            body_bytes=0,characters=0,distinct_word_grams=0,bands=[]))
+    pq.write_table(pa.Table.from_pylist(base_records,schema=SCHEMA),base/"records.parquet")
+    (base/"tokens.bin").write_bytes(b"")
+    receipt=dict(identity=[entry["upstream_sha256"],scope["index_sha256"],tok.fingerprint,"body-screen-v1"],
+        files={f:sha256(base/f) for f in ("tokens.bin","records.parquet")})
+    (base/"receipt.json").write_text(json.dumps(receipt))
+
+    result=review_shard(entry,scope,index,tok_path,scratch,work)
+    assert result["reviewed_candidates"]==3
+    assert result["recovered_papers"]==2
+    assert result["resulting_quality"]=={"screened":2,"review_concatenated_files":1}
+    records=pq.read_table(work/"reviewed"/Path(name).stem/"records.parquet").to_pylist()
+    assert sum(r["quality"]=="screened" for r in records)==2
+    assert records[0]["start"]==0 and records[0]["end"]>0
+
+
 def test_finalizer_quarantines_verified_near_copy_across_splits(tmp_path, monkeypatch):
     pa=pytest.importorskip("pyarrow")
     pytest.importorskip("duckdb")
@@ -79,8 +140,12 @@ def test_finalizer_quarantines_verified_near_copy_across_splits(tmp_path, monkey
                 +" ".join(f"{topic}{i} {topic}lemma {topic}sample {topic}bound" for i in range(400))
                 +r"\end{document}")
     similar=body("orbit")
-    bodies=[body("graph"), body("algebra"), body("spacetime"), similar, similar.replace("orbit37 ", "changed ")]
-    splits=["train","validation","test","train","test"]
+    recovered=(r"\documentclass{article}\begin{document}\section{Results}"+body("recovered")
+               +r"\begin{verbatim}\begin{document} sample \end{verbatim}"+body("recovered_tail")
+               +r"\end{document}\end{document}")
+    bodies=[body("graph"), body("algebra"), body("spacetime"), similar,
+            similar.replace("orbit37 ", "changed "), recovered]
+    splits=["train","validation","test","train","test","train"]
     source=[dict(paper_id=str(i), text=t, resolution="single", license="fixture") for i,t in enumerate(bodies)]
     pq.write_table(pa.Table.from_pylist(source),raw/name)
     rows=[dict(paper_id=str(i),group_id=f"group:{i}",split=splits[i],shard=name,
@@ -91,8 +156,39 @@ def test_finalizer_quarantines_verified_near_copy_across_splits(tmp_path, monkey
     entry=dict(file=name,upstream_bytes=(raw/name).stat().st_size,upstream_sha256=sha256(raw/name))
     scope=dict(source="fixture",revision="b"*40,index_sha256=sha256(index))
     receipt=tokenize((entry,scope,index,parent.path/"tokenizer.json",raw,work))
-    write_json(work/"partitions.json", dict(revision=scope["revision"],index_sha256=scope["index_sha256"],
-               tokenizer_sha256=parent.tokenizer.fingerprint,scope_sha256="fixture",partitions=[receipt]))
+    base_part=work/Path(name).stem
+    base_records=pq.read_table(base_part/"records.parquet").to_pylist()
+    rescued=next(r for r in base_records if r["paper_id"]=="5")
+    first_token=rescued["start"]
+    rescued["quality"]="review_document_boundaries"
+    rescued["start"]=rescued["end"]=0
+    rescued["distinct_word_grams"]=0
+    rescued["bands"]=[]
+    pq.write_table(pa.Table.from_pylist(base_records,schema=pq.read_schema(base_part/"records.parquet")),
+                   base_part/"records.parquet",compression="zstd")
+    (base_part/"tokens.bin").write_bytes((base_part/"tokens.bin").read_bytes()[:first_token*2])
+    receipt["identity"][-1]="body-screen-v1"
+    receipt["quality"]["screened"]-=1
+    receipt["quality"]["review_document_boundaries"]=1
+    receipt["body_bytes"]["screened"]-=rescued["body_bytes"]
+    receipt["body_bytes"]["review_document_boundaries"]=rescued["body_bytes"]
+    # The v1 partition never stored tokens for a rejected document.
+    receipt["target_tokens"]["train"] -= len(parent.tokenizer.encode(source[5]["text"])) + 1
+    receipt["token_file_bytes"]=2*first_token
+    receipt["files"]={f:sha256(base_part/f) for f in ("tokens.bin","records.parquet")}
+    write_json(base_part/"receipt.json",receipt)
+    base_report=dict(revision=scope["revision"],index_sha256=scope["index_sha256"],
+               tokenizer_sha256=parent.tokenizer.fingerprint,scope_sha256="fixture",partitions=[receipt])
+    write_json(work/"partitions.json",base_report)
+    from scripts.review_research_partitions import review_shard
+    supplement=review_shard(entry,scope,index,parent.path/"tokenizer.json",raw,work)
+    write_json(work/"reviewed"/"index.json",dict(
+        revision=scope["revision"],scope_sha256="fixture",index_sha256=scope["index_sha256"],
+        tokenizer_sha256=parent.tokenizer.fingerprint,base_partitions_sha256=sha256(work/"partitions.json"),
+        review_gate="body-screen-v2",base_gate="body-screen-v1",
+        reviewed_candidates=supplement["reviewed_candidates"],recovered_papers=supplement["recovered_papers"],
+        recovered_tokens=supplement["recovered_tokens"],resulting_quality=supplement["resulting_quality"],
+        partitions=[supplement]))
     from scripts import finalize_research_corpus as finalizer
     def interrupt(path, data):
         if path.name == "research_audit.json":
@@ -104,8 +200,9 @@ def test_finalizer_quarantines_verified_near_copy_across_splits(tmp_path, monkey
             finalize(work, parent.path, tmp_path/"full", 5000)
     assert not (tmp_path/"full").exists()
     report=finalize(work,parent.path,tmp_path/"full",5000)
-    assert report["split_counts"]==dict(train=1,validation=1,test=1)
+    assert report["split_counts"]==dict(train=2,validation=1,test=1)
     assert report["near_duplicate_pair_matches"]==1
     assert report["quarantined"]=={"near_duplicate_across_splits":2}
-    assert report["research_basis_counts"]=={"explicit-license":3}
+    assert report["research_basis_counts"]=={"explicit-license":4}
+    assert report["recovered_papers"]==1 and report["recovered_tokens"]>0
     assert Corpus(tmp_path/"full").manifest["test_only"]

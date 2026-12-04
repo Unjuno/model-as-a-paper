@@ -119,4 +119,10 @@ python -m scripts.evaluate_paper_continuations --earlier "$EARLIER" --later "$FI
 python -m scripts.compare_validation_passages --earlier "$PARENT_RUN" --earlier-training-corpus "$CORPUS" --later "$QUALIFICATION_RUN" --corpus "$QUALIFICATION_CORPUS" --device cpu --output "$PRIVATE_DRIVE/paired-validation-passages.json"
 ```
 
+途中まで作成した`body-screen-v1`のpartitionをそのまま再利用する場合は、finalize前に保留行だけ現行ゲートで再審査する。新規に現行ゲートでtokenizeしたpartitionには実行しない。
+
+```bash
+python -m scripts.review_research_partitions --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope-japan/research_scope.json --tokenizer "$CORPUS/tokenizer.json" --scratch "$SCRATCH" --work artifacts/token-partitions
+```
+
 旧runのSHA-256は10万時点が `66cfda5ef0feb10ef3e533136d57b57fb8c2c718609a9285767249c2a69f95b0`、1,000万時点が `38ab3a2af87179daf1d6572a4c125319c34ea1bb408cb6aa5842ab8e5adda879`。凍結した全体の候補索引は `f7d100af819d2b47aba41ededb214302a5e85c28eff60b47d15638d81dda2d5c`。本文・重み・生の生成結果は個人のDriveに保管する。

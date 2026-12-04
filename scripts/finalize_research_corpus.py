@@ -30,15 +30,67 @@ def finalize(work, prior_path, output, block_tokens):
     files = []
     for row in report["partitions"]:
         part = work/Path(row["shard"]).stem
-        if any(sha256(part/k)!=v for k,v in row["files"].items()):
+        if (set(row.get("files", {})) != {"tokens.bin", "records.parquet"}
+                or json.loads((part/"receipt.json").read_text()) != row
+                or any(sha256(part/k)!=v for k,v in row["files"].items())):
             raise ValueError(f"token partition checksum mismatch for {part.name}")
         files.append(str(part/"records.parquet"))
     if not files:
         raise ValueError("empty token partition list")
+    review_index_path = work/"reviewed"/"index.json"
+    review_index = None
+    review_files = []
+    if review_index_path.is_file():
+        review_index = json.loads(review_index_path.read_text())
+        if (review_index.get("base_partitions_sha256") != sha256(report_path)
+                or review_index.get("scope_sha256") != report["scope_sha256"]
+                or review_index.get("index_sha256") != report["index_sha256"]
+                or review_index.get("tokenizer_sha256") != report["tokenizer_sha256"]
+                or review_index.get("review_gate") != "body-screen-v2"):
+            raise ValueError("reviewed supplement does not match the base partitions")
+        base_by_shard = {row["shard"]: row for row in report["partitions"]}
+        reviewed_rows = review_index["partitions"]
+        reviewed_by_shard = {row["shard"]: row for row in reviewed_rows}
+        if len(reviewed_by_shard) != len(reviewed_rows) or set(reviewed_by_shard) != set(base_by_shard):
+            raise ValueError("reviewed supplement does not cover the base shards exactly")
+        expected_reviewed = sum(row["candidate_papers"] - row["quality"].get("screened", 0)
+                                for row in report["partitions"])
+        if (sum(row["reviewed_candidates"] for row in reviewed_rows) != review_index["reviewed_candidates"]
+                or review_index["reviewed_candidates"] != expected_reviewed
+                or sum(row["recovered_papers"] for row in reviewed_rows) != review_index["recovered_papers"]
+                or sum(row["recovered_tokens"] for row in reviewed_rows) != review_index["recovered_tokens"]):
+            raise ValueError("reviewed supplement candidate count mismatch")
+        for row in reviewed_rows:
+            part = work/"reviewed"/Path(row["shard"]).stem
+            base_part = work/Path(row["shard"]).stem
+            base_row = base_by_shard[row["shard"]]
+            if (row["base_receipt_sha256"] != sha256(base_part/"receipt.json")
+                    or row["reviewed_candidates"] != base_row["candidate_papers"] - base_row["quality"].get("screened", 0)
+                    or json.loads((part/"receipt.json").read_text()) != row
+                    or row.get("identity") != [row["base_receipt_sha256"], report["index_sha256"],
+                                                 report["tokenizer_sha256"], "body-screen-v2"]
+                    or set(row.get("files", {})) != {"tokens.bin", "records.parquet"}
+                    or any(sha256(part/name) != digest for name,digest in row["files"].items())):
+                raise ValueError(f"reviewed partition checksum mismatch for {part.name}")
+            review_files.append(str(part/"records.parquet"))
     output.parent.mkdir(exist_ok=True,parents=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp, duckdb.connect() as db:
         db.read_parquet(files).create_view("records")
-        db.execute("CREATE TEMP VIEW screened AS SELECT * FROM records WHERE quality='screened'")
+        if review_files:
+            db.read_parquet(review_files).create_view("recovered")
+            db.execute("""
+                CREATE TEMP VIEW screened AS
+                SELECT *, false AS recovered FROM records WHERE quality='screened'
+                UNION ALL
+                SELECT *, true AS recovered FROM recovered WHERE quality='screened'
+            """)
+        else:
+            db.execute("CREATE TEMP VIEW screened AS SELECT *, false AS recovered FROM records WHERE quality='screened'")
+        duplicate_screened = db.execute("""
+            SELECT count(*) FROM (SELECT source_sha256 FROM screened GROUP BY source_sha256 HAVING count(*)>1)
+        """).fetchone()[0]
+        if duplicate_screened:
+            raise ValueError("a source body appears in both base and reviewed token partitions")
         db.execute("""
             CREATE TEMP TABLE signatures AS SELECT source_sha256 AS sha, split, distinct_word_grams AS ng,
                      bands, false AS historical FROM screened
@@ -59,18 +111,19 @@ def finalize(work, prior_path, output, block_tokens):
             SELECT DISTINCT sha FROM bands JOIN sizes USING(band) WHERE n>256 AND NOT historical
         """).fetchall():
             excluded[h]="review_common_similarity_band"
-        locations = {h:(f,int(start),int(end)) for h,f,start,end in db.execute(
-            "SELECT source_sha256, source_file, start, \"end\" FROM screened"
+        locations = {h:(f,int(start),int(end),bool(recovered)) for h,f,start,end,recovered in db.execute(
+            "SELECT source_sha256, source_file, start, \"end\", recovered FROM screened"
         ).fetchall()}
         @lru_cache(maxsize=12)
-        def mapping(source):
-            return np.memmap(work/Path(source).stem/"tokens.bin",dtype="<u2",mode="r")
+        def mapping(source, recovered=False):
+            root = work/"reviewed" if recovered else work
+            return np.memmap(root/Path(source).stem/"tokens.bin",dtype="<u2",mode="r")
         @lru_cache(maxsize=32)
         def grams_for(h):
             if h in old:
                 return old[h]
-            source, start, end = locations[h]
-            ids=mapping(source)[start+1:end-1]
+            source, start, end, recovered = locations[h]
+            ids=mapping(source,recovered)[start+1:end-1]
             return word_grams(parent.tokenizer.decode(ids.tolist()))
         pairs = db.execute("""
             SELECT DISTINCT a.sha, a.split, a.historical, b.sha, b.split, b.historical
@@ -109,12 +162,14 @@ def finalize(work, prior_path, output, block_tokens):
         def documents():
             # The sampler subsequently permutes windows in bounded groups. A
             # document's positions stay contiguous across the physical pack.
-            for path in files:
+            for path,recovered in [(f,False) for f in files] + [(f,True) for f in review_files]:
                 for batch in pq.ParquetFile(path).iter_batches(batch_size=256):
                     for r in batch.to_pylist():
                         if r["quality"]=="screened" and r["source_sha256"] not in excluded:
-                            yield r,mapping(r["source_file"])[r["start"]:r["end"]]
-        material = dict(partitions_sha256=sha256(report_path), similarity_review_sha256=sha256(review),
+                            yield r,mapping(r["source_file"],recovered)[r["start"]:r["end"]]
+        material = dict(partitions_sha256=sha256(report_path),
+                        reviewed_partitions_sha256=sha256(review_index_path) if review_index else None,
+                        similarity_review_sha256=sha256(review),
                         parent_corpus_sha256=parent.fingerprint, index_sha256=report["index_sha256"])
         provenance=hashlib.sha256(json.dumps(material,sort_keys=True).encode()).hexdigest()
         staged=Path(tmp)/"corpus"
@@ -129,6 +184,9 @@ def finalize(work, prior_path, output, block_tokens):
                     research_basis_counts=basis_counts,
                     stored_token_bytes=2*manifest["tokens"], candidate_pairs_verified=checked,
                     near_duplicate_pair_matches=matched, quarantined=dict(Counter(excluded.values())),
+                    recovered_papers=review_index["recovered_papers"] if review_index else 0,
+                    recovered_tokens=review_index["recovered_tokens"] if review_index else 0,
+                    review_gate=review_index["review_gate"] if review_index else None,
                     screening="64 one-permutation minwise bins, 16 bands; nominated pairs verified with hashed word five-gram Jaccard >= 0.8",
                     excluded_count=len(excluded))
         write_json(staged/"research_audit.json", result)
