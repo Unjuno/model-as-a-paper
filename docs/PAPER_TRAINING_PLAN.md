@@ -132,3 +132,7 @@ python -m scripts.review_research_partitions --inventory "artifacts/paper-text/$
 ### 更新: T4上のcompile + fused optimizer速度計測
 
 Notebookのsource pin `7c87b0c73fae0f047b6924105ea7b5134d6c2dc6`でT4、FP16、4,096 targets/updateのeager/compileを同一ABBA条件で測定した。GPU fused AdamWを両条件に適用し、compileは42,794 tokens/s、eagerは29,273 tokens/sだった。約46.2%の短期速度差により、重複隔離前の91.69B train target上限を単純換算した理想step時間は24.8日まで下がる。これは全コーパスの持続速度ではなく、checkpoint/validation/Drive転送を含まず、全件pack監査とCU残高も未確定なので全量runの完了保証ではない。設定詳細とABBA各runは[OPTIMIZATION.md](OPTIMIZATION.md)に記録した。実測の差分をNotebook既定に反映したが、全コーパスでのloss/継続生成品質はまだ未検証である。
+
+2026-12-05に本番予定のsequence length 1,024→2,048、32,768 tokens/updateでL4/BF16とT4/FP16を再測定した。microbatch 8/16の速度はほぼ同じで、16はVRAMを大きく増やし、T4では長文脈でOOMになったためNotebookは8を採用する。有効batchはgradient accumulationで保ち、短いpilot向けの512/4,096条件を本学習に使わない。v1の重複隔離前上限へこの速度を単純適用した理想step時間はL4約15.2日、T4約33.6日。短時間のColab表示はL4で2.73 units/hour・残高193.61 units、T4で1.32 units/hour・残高193.58 unitsで、測定終了後残高は193.47 unitsだった。この残高で一巡を賄える保証はない。追加compute unitの購入はしていない。各測定と制限は[本番shape測定](OPTIMIZATION.md)に記録した。これらは270-paper train-only pilotの速度測定であり、全コーパスの学習品質・Drive込みの速度・完了時間を示すものではない。
+
+\n

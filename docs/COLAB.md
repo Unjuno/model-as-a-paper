@@ -37,8 +37,12 @@ colab --auth=adc usage
 | データ、Tokenizer、sequence length、学習率、学習率スケジュール、精度、有効バッチトークン数 | 学習条件。変更時は新しいrunとし、親の識別情報を残す |
 | 最大トークン数 | そのrunの累積学習量に対する上限。継続時に引き上げられる |
 | microbatchとgradient accumulation | 有効バッチと文脈長を一定にしてVRAMと速度を調整する。演算順による数値差はあり得る |
-| `torch.compile` | 実行性能だけの設定。L4・BF16・PyTorch 2.14.1+cu130で実論文pilotを比較済み。Notebookはこの組合せだけ自動有効化し、他のGPU・版ではeagerを使う。metricsとcheckpoint runtimeへ記録され、同じ学習条件でresume時に切替可能 |
+| `torch.compile` | 実行性能だけの設定。L4/BF16・T4/FP16・PyTorch 2.14.1+cu130で実論文pilotを比較済み。Notebookはこの組合せだけ自動有効化し、他のGPU・版ではeagerを使う。metricsとcheckpoint runtimeへ記録され、同じ学習条件でresume時に切替可能 |
 | checkpoint・評価間隔、Drive転送間隔、1回の最大実行時間 | 保存・観測と運転の条件。評価間隔は比較プロトコルとしてrunに固定している |
+
+Notebookの初期学習条件は`configs/map44.json`と合わせ、sequence length 1,024から4億train tokens後に2,048へ切り替え、有効batchを32,768予測tokens/update、learning rateを0.0006とする。全trainを一巡する設定で、更新前1% warmup・末尾10% cooldownをrun内の総token数から計算する。これらは学習内容を決める条件なので、途中で変える場合は既存runを再開せず、新しいrunにする。
+
+microbatch 8はL4/T4の両方で、同じsequence lengthと32,768 tokens/updateを保って測定した。L4はmicrobatch 16へ増やしても速度はほぼ変わらずVRAMだけ増え、T4では2,048/microbatch 16がOOMになった。Notebookはmicrobatch 8を基準とし、gradient accumulationで有効batchを維持する。
 
 Driveには重み、Adam、学習率を決める設定と処理量、Python・Torch・CUDAのRNG、samplerとバッチ途中の読取位置、FP16 scalerを保存する。新規の保存では学習設定、Tokenizer、学習ログ、作成済みの実行報告にも個別のSHA-256を記録する。転送後に照合して `committed.json` を更新し、復元時にも検証する。実行中はrun単位のwriter lockを保持する。強制切断で残ったlockは、同名runが他のColabセッションで停止していることを確認した後で解除する。
 

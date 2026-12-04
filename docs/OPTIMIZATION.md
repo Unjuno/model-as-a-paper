@@ -166,3 +166,26 @@ Drive上の保存は、一時ディレクトリへの全ファイルコピー、
 ### 全件類似度監査のuint16 decode
 
 2026-12-05、最終化処理の`np.memmap(dtype="<u2")`から`ByteBPE.decode(ids.tolist())`を呼ぶ経路を、dtype検査・NumPy上の最大ID検査の後、Tokenizerのbyte vocabularyを直接連結してUTF-8 decodeする専用関数へ置き換えた。公開Tokenizer API、候補ペアのSQL順序、近重複閾値、除外ルールは変更しない。シャード33の先頭64レコードからscreened 61論文・2,610,014 content tokensを測定し、decode単体の中央値は0.3204秒から0.1262秒（2.54倍）、decodeとword-gram fingerprint込みは0.5073秒から0.3115秒（1.63倍）だった。各復元本文のSHA-256と固定長prefix付きgram列SHA-256は全件一致した。既存近重複fixtureを旧・新実装で比較し、similarity review、監査report、manifest、packed corpus等8ファイルがbyte-for-byte一致した。測定は1 shardの先頭バッチであり、全件監査の壁時間改善率は未測定。既に起動済みの最終化PID 31968には反映されない。
+
+### L4/T4本番contextとmicrobatchの比較
+
+2026-12-05、Notebookが使う科学的条件のsequence length 1,024と2,048、有効batch 32,768 tokens/updateを固定し、L4/BF16とT4/FP16でmicrobatch 8/16をそれぞれ10更新測定した。実論文270本の固定train-only pilotを使い、validation/testは開いていない。全条件で44,577,280パラメータ、有限な損失・勾配を確認した。初回stepには各shapeのcompile時間を含む。
+
+| GPU / precision | seq | microbatch | tokens/s | peak VRAM | 初回step（compile込み） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| L4 / BF16 | 1,024 | 8 | 77,602 | 4,320.9 MiB | 38.50 s |
+| L4 / BF16 | 1,024 | 16 | 76,842 | 7,815.8 MiB | 34.26 s |
+| L4 / BF16 | 2,048 | 8 | 69,672 | 7,817.1 MiB | 49.55 s |
+| L4 / BF16 | 2,048 | 16 | 69,337 | 14,594.3 MiB | 0.44 s* |
+| T4 / FP16 | 1,024 | 8 | 39,513 | 4,321.0 MiB | 46.61 s |
+| T4 / FP16 | 1,024 | 16 | 39,652 | 7,814.5 MiB | 36.37 s |
+| T4 / FP16 | 2,048 | 8 | 31,595 | 7,814.7 MiB | 54.20 s |
+| T4 / FP16 | 2,048 | 16 | OOM | — | — |
+
+*L4の2,048/microbatch 16は先行する同一shapeのcompile済みkernel cacheを再利用したため、38.50秒等の初回compile時間とは直接比較できない。L4ではmicrobatch 16でもtokens/sが約0.4–1.0%低く、VRAMは約2倍。T4でも1,024の速度差は約0.4%でVRAMは約1.8倍、2,048/microbatch 16はOOM。そこでNotebookはmicrobatch 8を採り、gradient accumulationで有効batch 32,768を維持する。
+
+実測のstep rateを、50-shard v1から得た重複除外前train上限91,689,263,985 tokens、sequence switch 4億tokensに単純適用すると、ideal step timeはL4約15.22日、T4約33.56日。これは全コーパスの持続rateではなく、Drive転送・checkpoint・validation・test・session再接続・実際の近重複除外を含まない。Colab CLIは短い測定中、L4 sessionで一時的に2.73 compute units/hour・残高193.61 units、T4 sessionで1.32 units/hour・残高193.58 unitsを表示した。session停止後の最新残高は193.47 units。短時間のrate表示は変動するため長期請求額を保証しないが、表示rateが続けば現在残高で一巡計画を賄えない。追加購入はしていない。実際の残量・GPU割当・時間上限は変動する。
+
+測定条件と各値は[L4 JSON](l4_production_shape_bench.json)および[T4 JSON](t4_production_shape_bench.json)に保存した。これらの短いperformance-only runは全コーパス学習の品質評価ではない。Notebookの初期sequence scheduleと有効batchは`configs/map44.json`に戻し、短い旧pilot向け512/4,096条件を本学習に流用しない。
+
+\n

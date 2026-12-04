@@ -77,6 +77,18 @@ def test_compile_is_enabled_only_for_measured_colab_gpu_precision_pairs():
     assert "PRECISION == 'fp16'" in source
 
 
+def test_colab_keeps_map44_scientific_context_and_optimizer_batch():
+    source = code_cells()[5]
+    assert 'SEQ_LEN = 1024' in source
+    assert 'LONG_SEQ_LEN = 2048' in source
+    assert 'SWITCH_AFTER_TOKENS = 400_000_000' in source
+    assert 'UPDATE_TOKENS = 32768' in source
+    assert 'GRADIENT_ACCUMULATION = UPDATE_TOKENS//(SEQ_LEN*MICROBATCH)' in source
+    assert 'long_seq_len=LONG_SEQ_LEN' in source
+    assert 'switch_after_tokens=SWITCH_AFTER_TOKENS' in source
+    assert 'long_seq_len=None' not in source
+
+
 def test_persistent_corpora_are_namespaced_by_research_scope(tmp_path, monkeypatch):
     from scripts import colab_paper_data as data
 
