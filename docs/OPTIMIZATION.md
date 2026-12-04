@@ -103,6 +103,8 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 
 これはRTX 4060上の短いpilot比較であり、Colab T4/L4や長期runの速度改善率ではない。重み更新の丸め差と品質は未評価なので、全コーパスvalidationで損失と生成品質を追跡する。チェックポイント保存・Drive転送・validationを含まないため、全件完了時間には直接換算しない。
 
+変更後の本番`Trainer`はColab T4でも単一更新を実行した（PyTorch 2.14.1+cu130、FP16、microbatch 8、4,096 targets/update）。fused AdamWが有効で、44,577,280パラメータ、有限なloss 9.9147とgradient norm 48.2879、重み更新、ピーク割当2,554 MiBを確認した。初回stepは1.509秒。これは初期化を含む単一更新で、fused/eager速度比較ではない。
+
 ### Colab長期runのI/O設定
 
 `notebooks/train_colab.ipynb`は、実測したL4/T4でmicrobatch 8を使い、1更新4,096 targetsを維持する。ローカルcheckpointは2,000更新または300秒ごと、Driveへの確定は少なくとも900秒ごとの次checkpoint、validationは1,000更新ごとにした。学習データ・系列長・optimizer・有効batchは変わらない。L4実測速度では2,000更新は約131秒相当だが、長期runの保存・評価を含む速度改善率はまだ実測していない。Colab Proの実行時間・GPU割当は変動するため、1回10時間で区切り、Drive checkpointから再開する。Colabは一般に最大12時間で、利用枠により早く終了し得ると案内している。[Google Colab FAQ](https://research.google.com/colaboratory/faq.html#resource-limits)。
