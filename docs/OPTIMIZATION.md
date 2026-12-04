@@ -91,6 +91,12 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 
 この比較では科学的設定・有効batch・Tokenizer・分割を変えず、実行時だけcompiled/eagerを切り替えた。checkpointは非compiledモデルの重みを保存し、実行方式はmetricsとruntime metadataに記録する。CPUの再開テストでcompiled→eagerの継続も確認した。NotebookはこのL4/PyTorch/CUDA組合せに限りcompileを既定にし、他GPUまたは異なるPyTorch版ではeagerを使う。長期runでも損失・有限性・生成反復を監視し、問題が出たら同じcheckpointからeagerで再開できる。
 
+### Colab長期runのI/O設定
+
+`notebooks/train_colab.ipynb`は、実測したL4/T4でmicrobatch 8を使い、1更新4,096 targetsを維持する。ローカルcheckpointは2,000更新または300秒ごと、Driveへの確定は少なくとも900秒ごとの次checkpoint、validationは1,000更新ごとにした。学習データ・系列長・optimizer・有効batchは変わらない。L4実測速度では2,000更新は約131秒相当だが、長期runの保存・評価を含む速度改善率はまだ実測していない。Colab Proの実行時間・GPU割当は変動するため、1回10時間で区切り、Drive checkpointから再開する。Colabは一般に最大12時間で、利用枠により早く終了し得ると案内している。[Google Colab FAQ](https://research.google.com/colaboratory/faq.html#resource-limits)。
+
+全体コーパスのblock cacheは、manifest上のtoken block合計とColab一時ディスクの空きに合わせて最大化し、checkpoint用に12 GiBを残す。前回runtimeに残る同じmanifestのcacheは再利用し、必要なら古いcacheだけを削って空き容量を確保する。全blockがローカルcacheに入る場合はDriveからの反復読み込みを避けられる。空きが少ないruntimeではcache量が下がり、Driveから再取得する回数が増える可能性がある。GPU runtimeでの実データ読み込み速度は未測定。
+
 ### 合成tokenによる性能診断
 
 各条件3更新warmup後の10更新中央値。実論文pilotの品質判断には使わない。
