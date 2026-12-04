@@ -102,7 +102,7 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 | FP16 eager、microbatch 8 | 32,768 | 55,424 | 3,058.3 MiB |
 | FP16 `torch.compile`、microbatch 8 | 4,096 | 63,051 | 2,376.2 MiB |
 
-32,768 tokens/updateはL4 eager比で19.1%速いだけでoptimizer更新間隔を8倍にするため、品質検証なしに採用しない。2026-12-04 15:23 JST時点でv1 partition 36/50 shardから得たtrainは62,597,456,778、validationは3,491,258,903、testは3,483,513,236 targets。screened本文は1,830,551/1,969,401候補。uint16 tokenファイル139.15GB、receipt済みpartition総量139.73GB。36 shard平均の単純外挿はtrain約86.94B targetsで、trainだけを更新する理想GPU時間はT4の以前の実測25,402 tokens/sで約39.6日、短時間L4 compiled速度62,522 tokens/sで約16.1日。全50 shardの実量ではなく、未完了14 shard・v2本文再審査・評価・Drive保存・再接続・割当変動を含まないstep-only推定である。
+32,768 tokens/updateはL4 eager比で19.1%速いだけでoptimizer更新間隔を8倍にするため、品質検証なしに採用しない。2026-12-04 15:32 JST時点でv1 partition 38/50 shardから得たtrainは65,912,264,503、validationは3,674,504,732、testは3,661,958,806 targets。screened本文は1,911,891/2,059,366候補。uint16 tokenファイル146.50GB、receipt済みpartition総量147.11GB。38 shard平均の単純外挿はtrain約86.73B targetsで、trainだけを更新する理想GPU時間はT4の以前の実測25,402 tokens/sで約39.5日、短時間L4 compiled速度62,522 tokens/sで約16.1日。全50 shardの実量ではなく、未完了12 shard・v2本文再審査・評価・Drive保存・再接続・割当変動を含まないstep-only推定である。
 
 集計と条件は[再現用JSON](l4_compile_pilot.json)に保存した。重み・生成本文は含めない。
 
