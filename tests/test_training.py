@@ -81,6 +81,45 @@ def test_gradient_accumulation_is_target_token_weighted(tmp_path):
         assert torch.allclose(x, y, atol=2e-6)
 
 
+def test_torch_compile_is_runtime_only_and_keeps_unwrapped_checkpoint(monkeypatch, tmp_path):
+    calls = []
+
+    class CompiledForward(torch.nn.Module):
+        def __init__(self, model):
+            super().__init__()
+            self.original = model
+
+        def forward(self, *args, **kwargs):
+            calls.append(True)
+            return self.original(*args, **kwargs)
+
+    monkeypatch.setattr(torch, 'compile', lambda model: CompiledForward(model))
+    data = build(tmp_path)
+    cfg = config()
+    with pytest.raises(ValueError, match='boolean'):
+        Trainer(Corpus(data), ModelConfig(**cfg['model']), TrainConfig(**cfg['training']),
+                allow_test_data=True, compile_model=1)
+    worker = Trainer(Corpus(data), ModelConfig(**cfg['model']), TrainConfig(**cfg['training']),
+                     allow_test_data=True, compile_model=True)
+    assert worker.model is not worker.forward_model
+    worker.step()
+    state = worker.state_dict()
+    assert calls
+    assert state['runtime']['compile_model'] is True
+    assert set(state['model']) == set(worker.model.state_dict())
+    run = tmp_path/'compiled-run'
+    train(cfg, data, run, steps=1, seconds=120, allow_test_data=True, compile_model=True)
+    metric = json.loads((run/'metrics.jsonl').read_text().splitlines()[0])
+    saved = read_checkpoint(run)
+    assert metric['runtime_compile_model'] is True
+    assert saved['runtime']['compile_model'] is True
+    train(cfg, data, run, steps=1, seconds=120, resume=True, allow_test_data=True)
+    metrics = [json.loads(line) for line in (run/'metrics.jsonl').read_text().splitlines()]
+    resumed = read_checkpoint(run)
+    assert [row['runtime_compile_model'] for row in metrics] == [True, False]
+    assert resumed['runtime']['compile_model'] is False
+
+
 def test_init_from_preserves_parent_and_replay_tracks_target_tokens(tmp_path):
     old = build(tmp_path); cfg = config()
     train(cfg, old, tmp_path/'parent', steps=2, seconds=120, allow_test_data=True)

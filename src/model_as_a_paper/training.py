@@ -106,7 +106,10 @@ def merge_holdouts(a, b):
 
 
 class Trainer:
-    def __init__(self, corpus, model_cfg, cfg, device='cpu', replay=None, allow_test_data=False):
+    def __init__(self, corpus, model_cfg, cfg, device='cpu', replay=None, allow_test_data=False,
+                 compile_model=False):
+        if type(compile_model) is not bool:
+            raise ValueError('compile_model must be a boolean runtime override')
         if corpus.manifest['test_only'] and not allow_test_data:
             raise ValueError('test-only corpus is forbidden without explicit opt-in')
         if not corpus.manifest['test_only'] and all(r['kind'] == 'paper' for r in corpus.records):
@@ -129,6 +132,8 @@ class Trainer:
             if cfg.precision == 'bf16' and not torch.cuda.is_bf16_supported(): raise ValueError('GPU lacks BF16 support')
         random.seed(cfg.seed); torch.manual_seed(cfg.seed)
         self.model = PaperLM(model_cfg).to(self.device)
+        self.compile_model = bool(compile_model)
+        self.forward_model = torch.compile(self.model) if self.compile_model else self.model
         self.optimizer = torch.optim.AdamW(self.model.optimizer_groups(cfg.weight_decay),
                                           lr=cfg.learning_rate, betas=(0.9, 0.95), eps=1e-8)
         self.scaler = torch.amp.GradScaler('cuda', enabled=self.device.type == 'cuda' and cfg.precision == 'fp16')
@@ -192,7 +197,7 @@ class Trainer:
             x = torch.from_numpy(np.stack([e[0] for e in chunk])).to(self.device)
             y = torch.from_numpy(np.stack([e[1] for e in chunk])).to(self.device)
             with autocast_for(self.device, cfg.precision):
-                logits, _ = self.model(x)
+                logits, _ = self.forward_model(x)
                 loss = F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), y.reshape(-1),
                                        ignore_index=-100, reduction='sum')
             if not torch.isfinite(loss): raise FloatingPointError('nonfinite loss; last good checkpoint retained')
@@ -221,7 +226,8 @@ class Trainer:
                     cuda_rng=torch.cuda.get_rng_state_all() if self.device.type == 'cuda' else [],
                     heldouts=self.heldouts, parent_checkpoint_sha256=self.parent_checkpoint_sha256,
                     test_only=bool(self.test_only), runtime={'torch': str(torch.__version__),
-                    'device': str(self.device), 'cuda': str(torch.version.cuda)})
+                    'device': str(self.device), 'cuda': str(torch.version.cuda),
+                    'compile_model': self.compile_model})
 
     def load_state_dict(self, state):
         if state['model_config'] != self.model.cfg.to_dict() or state['train_config'] != self.cfg.to_dict():
@@ -332,7 +338,7 @@ def reconcile_metrics(output, checkpoint_step):
 def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, seconds=600,
           budget_usd=None, hourly_rate=None, device='cpu', resume=False, init_from=None,
           replay=None, allow_test_data=False, on_save=None, new_token_limit=None, start_cooldown=False,
-          micro_batch_size=None, checkpoint_steps=None, checkpoint_seconds=None):
+          micro_batch_size=None, checkpoint_steps=None, checkpoint_seconds=None, compile_model=False):
     """Bounded invocation. Resume preserves state; init_from starts a new objective."""
     started = time.monotonic()
     _validate_runtime_knobs(micro_batch_size, checkpoint_steps, checkpoint_seconds)
@@ -349,7 +355,7 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
     if resume and not (output/'latest.json').exists(): raise ValueError('no checkpoint to resume')
     data = Corpus(corpus_path); old = Corpus(replay) if replay else None
     worker = Trainer(data, ModelConfig(**config['model']), TrainConfig(**config['training']),
-                     device, old, allow_test_data)
+                     device, old, allow_test_data, compile_model=compile_model)
     if resume:
         state = read_checkpoint(output)
         if state['test_only'] and not allow_test_data: raise ValueError('test-only checkpoint')
@@ -418,6 +424,7 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
                 record['input_tokens'] = record['tokens'] - old_tokens
                 record['runtime_micro_batch_size'] = (worker.cfg.micro_batch_size if micro_batch_size is None
                                                       else micro_batch_size)
+                record['runtime_compile_model'] = worker.compile_model
                 record['cuda_peak_memory_mib'] = (torch.cuda.max_memory_allocated(worker.device)/1024**2
                                                   if worker.device.type == 'cuda' else None)
                 record['elapsed_seconds'] = time.monotonic() - started
@@ -447,6 +454,7 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
                                          'seconds': seconds},
                       test_only=bool(worker.test_only), device=str(worker.device),
                       runtime_overrides={'micro_batch_size': micro_batch_size,
+                                         'compile_model': compile_model,
                                          'checkpoint_steps': checkpoint_steps,
                                          'checkpoint_seconds': checkpoint_seconds})
         atomic_json(output/'last_run.json', report)

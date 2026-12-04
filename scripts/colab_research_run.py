@@ -56,7 +56,7 @@ def observe_checkpoint(local, drive_run):
 
 
 def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
-                microbatch, checkpoint_steps, drive_interval, step_limit=None):
+                microbatch, checkpoint_steps, drive_interval, step_limit=None, compile_model=False):
     if not torch.cuda.is_available() or not torch.version.cuda:
         raise RuntimeError("a CUDA GPU is required before training")
     if min(token_limit, seconds, microbatch, checkpoint_steps, drive_interval) <= 0:
@@ -98,7 +98,8 @@ def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
                 raise TimeoutError("session time budget elapsed during checkpoint verification")
             result = train(config, data, local, steps=step_limit or token_limit-before, token_limit=token_limit,
                            seconds=remaining, device="cuda", resume=resume, init_from=None if resume else parent,
-                           micro_batch_size=microbatch, checkpoint_steps=checkpoint_steps, on_save=publish_if_due)
+                           micro_batch_size=microbatch, checkpoint_steps=checkpoint_steps,
+                           compile_model=compile_model, on_save=publish_if_due)
             saved = snapshot(local, drive_run)
             if saved["tokens"] != result["tokens"] or saved["steps"] != result["steps"]:
                 raise ValueError("Drive snapshot counters disagree with the completed run")
@@ -110,6 +111,7 @@ def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
         elapsed = time.monotonic()-started
         return local, dict(**stats, restored_tokens=before, saved_tokens=saved["tokens"],
                            checkpoint_sha256=saved["sha256"], peak_cuda_memory_mib=peak,
+                           compile_model=compile_model,
                            elapsed_with_drive_seconds=elapsed,
                            tokens_per_second_with_drive=(saved["tokens"]-before)/elapsed)
     finally:

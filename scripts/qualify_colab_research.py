@@ -23,6 +23,8 @@ def main():
     p.add_argument("--steps", type=int, default=20)
     p.add_argument("--seconds", type=int, default=600)
     p.add_argument("--microbatch", type=int, default=4)
+    p.add_argument("--compile-model", action="store_true",
+                   help="compile the model forward for execution-only optimization")
     p.add_argument("--resume", action="store_true")
     args = p.parse_args()
     if not torch.cuda.is_available() or not torch.version.cuda:
@@ -58,7 +60,8 @@ def main():
     t = time.monotonic()
     train(cfg, args.data, args.output, steps=args.steps, seconds=args.seconds,
           token_limit=before+4096*args.steps, device="cuda", resume=args.resume,
-          init_from=None if args.resume else args.parent, micro_batch_size=args.microbatch)
+          init_from=None if args.resume else args.parent, micro_batch_size=args.microbatch,
+          compile_model=args.compile_model)
     after = verify(args.output)
     lines = [json.loads(line) for line in (args.output/"metrics.jsonl").read_text().splitlines()]
     batch = [r for r in lines if r["tokens"] > before]
@@ -75,6 +78,7 @@ def main():
     report = dict(gpu=torch.cuda.get_device_name(), vram_bytes=torch.cuda.get_device_properties(0).total_memory,
                   cuda=torch.version.cuda, torch=str(torch.__version__), native_bf16=native_bf16,
                   precision=cfg["training"]["precision"], parameters=audit["parameters"], microbatch=args.microbatch,
+                  compile_model=args.compile_model,
                   nominal_accumulation=cfg["training"]["batch_tokens"]//(args.microbatch*cfg["training"]["seq_len"]),
                   data_sha256=data.fingerprint, parent_sha256=args.parent_sha256, checkpoint_sha256=after["sha256"],
                   saved_tokens=after["tokens"], starting_tokens=before, updates=len(batch), restored=args.resume,

@@ -73,3 +73,18 @@ GPUメモリが厳しい場合は**runtime only**の`--micro-batch-size 1`に変
 - 標準ライブラリのBPEはCPU参照実装で、実コーパス前処理速度の最適化対象。
 - `paper_text`のバージョンは追跡されない。訂正の厳密な時系列評価には使わない。
 - 科学的正確性・References実在性・真の忘却は専用の独立評価器が必要。
+
+## 7. Colab L4の実測候補（2026-12-04）
+
+現行ソースcommit `1c4cc4a8c49ecc101ea6093223506519a3eb6ec5`、L4 22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータ、系列長512で計測した。固定token列を使い、各条件3更新をwarmup、続く10更新のstep中央値からtokens/sを算出した。これはCUDA演算性能の計測で、論文コーパス上の性能・損失・生成品質を示さない。
+
+| 条件 | 有効tokens/update | median tokens/s | peak VRAM |
+|---|---:|---:|---:|
+| FP16 eager、microbatch 8 | 4,096 | 46,536 | 2,871.6 MiB |
+| BF16 eager、microbatch 8 | 4,096 | 47,834 | 2,867.6 MiB |
+| FP16 eager、microbatch 8 | 32,768 | 55,424 | 3,058.3 MiB |
+| FP16 `torch.compile`、microbatch 8 | 4,096 | 63,051 | 2,376.2 MiB |
+
+同一の4,096 tokens/updateでは、合成入力上の`torch.compile`がL4 eager比で約35.5%速かった。T4の以前の実データ短時間ベンチ25,402 tokens/sと比べると、L4 compiledの数値は約2.48倍だが、GPU間比較は入力・カーネル実行条件が同一でないため参考値にとどめる。コンパイル初回の待ち時間はstep速度から除外したが、その秒数は今回独立計測していない。
+
+32,768 tokens/updateはL4 eagerの同条件比で約19.1%速いだけで、optimizer更新間隔を8倍にする。学習条件が変わるため、品質比較なしに採用しない。`torch.compile`も実論文入力で更新後の全validation損失・固定続き生成を比較していないため、本学習の既定値にはまだしない。実コーパスで速度・VRAM・損失を同じ初期checkpointから比較し、問題がない場合にNotebookへ適用する。
