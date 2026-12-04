@@ -28,6 +28,12 @@
 5. **品質と進捗を同時に評価する。** 新run開始時、1,000万、5,000万、1億、5億の累積新規トークンを当初の観測点とする。通常は各分野・長さから事前に固定したvalidation区間でNLL/BPBを記録し、節目には固定した複数の書き出しをgreedy・固定seedの温度付き生成で比較する。反復率、段落が主題を維持するか、LaTeXの括弧・環境が閉じるか、引用や数式の誤りを記録する。非有限損失は直前の健全な保存点で停止する。反復が複数の書き出しで続く場合は、train/validationの乖離、入力中の定型句、学習率、文脈長を個別に検証してから拡張する。全体のtestはモデル選択後に一度だけ開く。既に結果を見た旧test 12本は新規の盲検評価から区別する。
 6. **容量と完了条件を分けて管理する。** セッションごとに利用可能なGPUで実測し、所要時間は残りの予測対象トークン数÷実効速度で更新する。チェックポイント転送・検証・再接続を含む時間とColab利用量を記録する。5億は中間評価点。全採用trainの1巡は全論文・全対象区間の消化記録で判定し、論文生成の達成度は上記の評価で別に報告する。
 
+### 全候補の本文構造クロス監査
+
+固定版本文統計と日本法候補台帳を全件照合し、候補2,844,004本のIDが本文統計にすべて存在し、train 2,559,808・validation 141,959・test 142,237の分割件数が一致することを確認した。原文を含まない監査結果は `artifacts/paper-text/body-census/candidate_structure_audit.json` にある。
+
+構造フラグは互いに重ならない優先順で、単一のbegin/end対2,657,045本、追加endマーカー55,182本、追加beginマーカー49,028本、両方複数16,280本、マーカー欠落26,831本、fallback組立32,786本、短文またはNUL 6,852本だった。これらは記述的な区分で、採否判定ではない。データカードによればfallbackはTeXファイルをパス順に連結した行である一方、markerの単純判定ではコード例等を区別できず、documentclassやbegin markerのない行にもplain TeXの完全な文書が含まれる。したがって、複数マーカーとマーカー欠落を一律に学習対象外とする現行の `body_quality` は厳しすぎる。本文を確認して妥当な論文を救済するまで、完成コーパスの件数や学習量を確定しない。[固定データカード](https://huggingface.co/datasets/secemp9/arxiv-complete/blob/cee894837962fede5612cccf2a4c7cacf49b4c3a/README.md)
+
 ## 全50シャードで測ったデータ量
 
 全50シャードから各4本を抽出した権利審査前のtrain全体調査では、200本の実測が8,085,890予測トークン、全2,559,808本への層別推定が100,170,191,270トークン（標準誤差6,841,184,462）だった。
@@ -97,13 +103,14 @@ python -m pip install -e '.[hub,inventory,test]'
 REV=cee894837962fede5612cccf2a4c7cacf49b4c3a
 python -m scripts.inventory_paper_text --revision "$REV" --output artifacts/paper-text
 python -m scripts.plan_paper_corpus --inventory "artifacts/paper-text/$REV/inventory.json" --previous-corpus "$CORPUS" --output artifacts/full-split
-python -m scripts.research_paper_rights --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --output artifacts/research-scope --exception-profile configs/research_scope/japan_30_4_candidate.json
+python -m scripts.research_paper_rights --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --output artifacts/research-scope-japan --exception-profile configs/research_scope/japan_30_4_candidate.json
 python -m scripts.census_paper_bodies --inventory "artifacts/paper-text/$REV/inventory.json" --scratch "$SCRATCH" --output artifacts/body-census
+python -m scripts.audit_candidate_body_structure --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope-japan/research_scope.json --body-census artifacts/body-census/body_census.json --output artifacts/body-census/candidate_structure_audit.json
 python -m scripts.measure_paper_budget --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --tokenizer "$CORPUS/tokenizer.json" --output artifacts/token-survey
-python -m scripts.prepare_research_pilot --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope/research_scope.json --previous-corpus "$CORPUS" --work artifacts/pilot-extraction --output artifacts/research-pilot
+python -m scripts.prepare_research_pilot --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope-japan/research_scope.json --previous-corpus "$CORPUS" --work artifacts/pilot-extraction --output artifacts/research-pilot
 python -m scripts.audit_research_pilot --corpus artifacts/research-pilot --previous-corpus "$CORPUS" --output artifacts/pilot-audit.json
-python -m scripts.estimate_research_pass --pilot artifacts/research-pilot --scope artifacts/research-scope/research_scope.json --output artifacts/research-pass-estimate.json
-python -m scripts.tokenize_research_shards --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope/research_scope.json --tokenizer "$CORPUS/tokenizer.json" --scratch "$SCRATCH" --work artifacts/token-partitions --wait-for-sources
+python -m scripts.estimate_research_pass --pilot artifacts/research-pilot --scope artifacts/research-scope-japan/research_scope.json --output artifacts/research-pass-estimate.json
+python -m scripts.tokenize_research_shards --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope-japan/research_scope.json --tokenizer "$CORPUS/tokenizer.json" --scratch "$SCRATCH" --work artifacts/token-partitions --wait-for-sources
 python -m scripts.finalize_research_corpus --work artifacts/token-partitions --previous-corpus "$CORPUS" --output artifacts/research-paper-blocks
 python -m scripts.audit_paper_run --corpus "$CORPUS" --source-parquet "$SAMPLE_PARQUET" --run "$FINAL" --output artifacts/data_and_loss.json
 python -m scripts.evaluate_paper_continuations --earlier "$EARLIER" --later "$FINAL" --corpus "$CORPUS" --device cpu --threads 8 --include-test --output artifacts/checkpoint_comparison.json
