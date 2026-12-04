@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import tempfile
-from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import duckdb
 import numpy as np
@@ -132,11 +131,7 @@ def review_shard(entry, scope, index, tokenizer_path, scratch, work):
     return receipt
 
 
-def _review_job(job):
-    return review_shard(*job)
-
-
-def review_all(inventory_path, scope_path, tokenizer_path, scratch, work, workers=2):
+def review_all(inventory_path, scope_path, tokenizer_path, scratch, work):
     inventory=json.loads(Path(inventory_path).read_text(encoding="utf-8"))
     scope_path=Path(scope_path); scope=json.loads(scope_path.read_text(encoding="utf-8"))
     index=scope_path.parent/scope["index_file"]
@@ -155,14 +150,10 @@ def review_all(inventory_path, scope_path, tokenizer_path, scratch, work, worker
         raise ValueError("review tokenizer differs from base partitions")
     root=work/"reviewed"; root.mkdir(exist_ok=True)
     receipts=[]
-    jobs=[(entry,scope,index,tokenizer_path,scratch,work) for entry in inventory["shards"]]
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        futures=[pool.submit(_review_job,job) for job in jobs]
-        for future in as_completed(futures):
-            receipts.append(future.result())
-            print(f"reviewed {len(receipts)} / {len(inventory['shards'])} shards",flush=True)
-    by_shard={r["shard"]:r for r in receipts}
-    receipts=[by_shard[entry["file"]] for entry in inventory["shards"]]
+    for entry in inventory["shards"]:
+        receipt=review_shard(entry,scope,index,tokenizer_path,scratch,work)
+        receipts.append(receipt)
+        print(f"reviewed {len(receipts)} / {len(inventory['shards'])} shards",flush=True)
     reviewed_candidates=sum(r["reviewed_candidates"] for r in receipts)
     recovered_papers=sum(r["recovered_papers"] for r in receipts)
     recovered_tokens=sum(r["recovered_tokens"] for r in receipts)
@@ -186,9 +177,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("inventory","scope","tokenizer","scratch","work"):
         p.add_argument("--"+name,required=True,type=Path)
-    p.add_argument("--workers",type=int,choices=range(1,5),default=2)
     a=p.parse_args()
-    print(json.dumps(review_all(a.inventory,a.scope,a.tokenizer,a.scratch,a.work,a.workers),indent=2))
+    print(json.dumps(review_all(a.inventory,a.scope,a.tokenizer,a.scratch,a.work),indent=2))
 
 
 if __name__=="__main__":
