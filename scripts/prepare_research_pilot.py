@@ -30,7 +30,7 @@ def extract_shard(entry, inventory_dir, scope, index, output, scratch, per_train
     shard = entry["file"]
     part = output / (shard + ".jsonl")
     receipt = part.with_suffix(".json")
-    identity = [scope["index_sha256"], per_train, per_eval, "private-pilot-v2"]
+    identity = [scope["index_sha256"], per_train, per_eval, "private-pilot-v3"]
     if receipt.is_file() and part.is_file():
         saved = json.loads(receipt.read_text())
         if saved["identity"] == identity and saved["sha256"] == sha256(part):

@@ -22,7 +22,7 @@ def test_previous_pilot_selection_applies_the_full_body_gate_without_redownloadi
     result = extract_shard({"file":shard}, tmp_path, {"index_sha256":"scope"}, None, tmp_path, None, 4, 1)
     assert result["counts"] == {"train":1} and sum(result["excluded"].values()) == 2
     assert result["excluded"] == {"review_concatenated_files":1,"review_wrapper_or_short_body":1}
-    assert result["identity"][-1] == "private-pilot-v2" and result["sha256"] == sha256(part)
+    assert result["identity"][-1] == "private-pilot-v3" and result["sha256"] == sha256(part)
     assert json.loads(part.read_text()) == rows[0]
 
 

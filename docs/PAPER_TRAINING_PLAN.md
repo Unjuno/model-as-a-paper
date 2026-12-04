@@ -32,7 +32,9 @@
 
 固定版本文統計と日本法候補台帳を全件照合し、候補2,844,004本のIDが本文統計にすべて存在し、train 2,559,808・validation 141,959・test 142,237の分割件数が一致することを確認した。原文を含まない監査結果は `artifacts/paper-text/body-census/candidate_structure_audit.json` にある。
 
-構造フラグは互いに重ならない優先順で、単一のbegin/end対2,657,045本、追加endマーカー55,182本、追加beginマーカー49,028本、両方複数16,280本、マーカー欠落26,831本、fallback組立32,786本、短文またはNUL 6,852本だった。これらは記述的な区分で、採否判定ではない。データカードによればfallbackはTeXファイルをパス順に連結した行である一方、markerの単純判定ではコード例等を区別できず、documentclassやbegin markerのない行にもplain TeXの完全な文書が含まれる。したがって、複数マーカーとマーカー欠落を一律に学習対象外とする現行の `body_quality` は厳しすぎる。本文を確認して妥当な論文を救済するまで、完成コーパスの件数や学習量を確定しない。[固定データカード](https://huggingface.co/datasets/secemp9/arxiv-complete/blob/cee894837962fede5612cccf2a4c7cacf49b4c3a/README.md)
+構造フラグは互いに重ならない優先順で、単一のbegin/end対2,657,045本、追加endマーカー55,182本、追加beginマーカー49,028本、両方複数16,280本、マーカー欠落26,831本、fallback組立32,786本、短文またはNUL 6,852本だった。これらは記述的な区分で、採否判定ではない。データカードによればfallbackはTeXファイルをパス順に連結した行である一方、markerの単純判定ではコード例等を区別できず、documentclassやbegin markerのない行にもplain TeXの完全な文書が含まれる。[固定データカード](https://huggingface.co/datasets/secemp9/arxiv-complete/blob/cee894837962fede5612cccf2a4c7cacf49b4c3a/README.md)
+
+この監査を受け、`body_quality` v2は複数マーカーを一律除外せず、最初のbeginから最後のendまでの内容で判定する。マーカーのない文書もdocumentclass/documentstyle、plain TeX終端、および節・題名等の構造が揃えば候補に含める。短文/NUL、fallback連結、片側マーカー、構造根拠がない行は別のレビュー区分に残す。**現在動いている全件tokenizeプロセスはv1コードを読み込んで開始したため、その出力だけでは最終コーパスにできない。** 完了後にv2基準で除外候補を再判定し、採用した本文を追加した統合・分割・近重複監査を行うまで、最終コーパス量を確定しない。
 
 ## 全50シャードで測ったデータ量
 

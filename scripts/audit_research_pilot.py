@@ -53,7 +53,7 @@ def audit(path, parent_path):
     if previous_near:
         raise ValueError("historical and pilot papers overlap across splits")
     return dict(corpus_sha256=data.fingerprint, tokenizer_sha256=data.tokenizer.fingerprint,
-                revision=plan["revision"], scope_sha256=plan["scope_sha256"], body_gate="private-pilot-v2",
+                revision=plan["revision"], scope_sha256=plan["scope_sha256"], body_gate="private-pilot-v3",
                 population_index_sha256=plan["population_index_sha256"], shards_consulted=plan["shards_consulted"],
                 papers=len(observed), split_counts=data.manifest["split_counts"],
                 cross_split_pairs=count, max_cross_split_word_fivegram_jaccard=highest,

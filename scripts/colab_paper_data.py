@@ -116,7 +116,8 @@ def release_audit(path, pilot):
     identity = data.manifest["input_sha256"] if pilot else data.fingerprint
     if (data.blocks is None or data.manifest["test_only"] or report["revision"] != REVISION
             or report["corpus_sha256"] != identity or report["split_counts"] != data.manifest["split_counts"]
-            or (pilot and (report.get("body_gate") != "private-pilot-v2" or report["shards_consulted"] != 50
+            or (pilot and (report.get("body_gate") not in {"private-pilot-v2", "private-pilot-v3"}
+                           or report["shards_consulted"] != 50
                            or report["pairs_with_jaccard_at_least_0_8"] or report["historical_near_duplicates"]))):
         raise ValueError("corpus audit does not describe this research release")
     if not pilot:
@@ -175,7 +176,7 @@ def ensure_full(work, drive_data, evidence=None):
         if (part/"receipt.json").is_file():
             r=json.loads((part/"receipt.json").read_text())
             census = json.loads((part/"body-census.json").read_text())
-            if (r["identity"] != [entry["upstream_sha256"],scope["index_sha256"],tokenizer_hash,"body-screen-v1"]
+            if (r["identity"] != [entry["upstream_sha256"],scope["index_sha256"],tokenizer_hash,"body-screen-v2"]
                     or not all(sha256(part/k)==h for k,h in r["files"].items())
                     or census["source_sha256"] != entry["upstream_sha256"] or census["revision"] != REVISION
                     or census["row_stats_sha256"] != sha256(part/"body-stats.parquet")):

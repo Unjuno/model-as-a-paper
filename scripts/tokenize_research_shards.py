@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 
@@ -27,14 +28,30 @@ SCHEMA = pa.schema(list(RECORD_SCHEMA) + [
 
 
 def body_quality(body, resolution):
-    if len(body)<1000 or "\x00" in body:
+    if len(body)<256 or "\x00" in body:
         return "short_or_nul"
     if resolution == "fallback":
         return "review_concatenated_files"
     start, end = r"\begin{document}", r"\end{document}"
-    if body.count(start)!=1 or body.count(end)!=1:
+    starts, ends = body.count(start), body.count(end)
+    if starts and ends:
+        start_at = body.find(start) + len(start)
+        end_at = body.rfind(end)
+        if end_at <= start_at:
+            return "review_document_boundaries"
+        content = body[start_at:end_at]
+    elif not starts and not ends:
+        declaration = re.search(r"\\(?:documentclass|documentstyle)\b", body)
+        plain_end = re.search(r"\\(?:bye|end)\b", body)
+        structure = re.search(
+            r"\\(?:title|author|section\*?|subsection\*?|chapter\*?|maketitle)(?:\s|\{)"
+            r"|\\begin\{abstract\}", body,
+        )
+        if not structure or not (declaration or plain_end):
+            return "review_document_boundaries"
+        content = body
+    else:
         return "review_document_boundaries"
-    content = body.split(start,1)[1].split(end,1)[0]
     if len(content.strip())<500 or (r"\includepdf" in content and len(content)<2000):
         return "review_wrapper_or_short_body"
     return "screened"
@@ -46,7 +63,7 @@ def tokenize(job):
     src = scratch/name
     out = work/Path(name).stem
     tok = ByteBPE.load(tokenizer_path)
-    identity = [entry["upstream_sha256"], scope["index_sha256"], tok.fingerprint, "body-screen-v1"]
+    identity = [entry["upstream_sha256"], scope["index_sha256"], tok.fingerprint, "body-screen-v2"]
     if out.exists():
         receipt = json.loads((out/"receipt.json").read_text())
         if receipt["identity"]!=identity or any(sha256(out/k)!=v for k,v in receipt["files"].items()):
