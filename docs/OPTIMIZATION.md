@@ -109,3 +109,7 @@ L4、22 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、44,577,280パラメータで確
 ### CPU本文tokenizerの重複piece cache
 
 旧実装と同じgreedy merge・同じ文書内cacheを維持し、Tokenizerインスタンス内に上限32,768件のLRU cacheを追加した。代表試験は保存済み216-paper corpusのtrainから12本を選び、既存Tokenizerで復号した合計2.98 MiBを3周処理した。旧encoder 2.341秒、新encoder 1.827秒（1.28倍）。両方の全token ID列が完全一致し、Unicode、数式、80 byte超piece、反復文書の回帰テストも通過した。これは小規模・同一文書反復のCPU試験であり、全50 shardの前処理速度改善を保証しない。v1 tokenizationを実行中のworkerにはプロセス起動時の旧コードが残るため、この変更は次に起動するtokenizer workerから適用される。
+
+### 正規表現piece走査のPython反復削減
+
+`pieces()`は同じコンパイル済みpatternで`finditer()`から`findall()`へ切り替える。match objectとPython generatorの反復を減らし、UTF-8化・64-byte境界分割・BPE mergeは変えない。旧`finditer()`実装との回帰比較ではpilot corpusの24万tokenをdecodeした584,699 UTF-8 bytesを3周し、719,961 token IDが完全一致（SHA-256 `a49038d7bd7dbdee982305c59dd5347e703b4e30b8e8a7aa4f6b52fe126cee22`）。壁時間は0.925秒から0.546秒（1.69倍）。Unicode、LaTeX、長いpiece、空白、改行の既存64-byte分割との一致は回帰テスト3件で確認した。短いpilot抜粋の測定であり、全文書・全50 shardの持続速度改善は未測定。既に起動したv1 workersには反映されない。

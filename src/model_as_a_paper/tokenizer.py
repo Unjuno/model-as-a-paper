@@ -15,8 +15,10 @@ _PATTERN = re.compile(r'\s+|[^\W\d_]+|\d|[^\w\s]+|_', re.UNICODE)
 
 
 def pieces(text):
-    for match in _PATTERN.finditer(text):
-        raw = match.group().encode('utf-8', errors='strict')
+    # Keep matching in the regex engine instead of creating a Python Match and
+    # advancing a generator for every word/number/space in long paper bodies.
+    for piece in _PATTERN.findall(text):
+        raw = piece.encode('utf-8', errors='strict')
         # Bound per-piece work, including pathological whitespace/math strings.
         for start in range(0, len(raw), 64):
             yield raw[start:start + 64]

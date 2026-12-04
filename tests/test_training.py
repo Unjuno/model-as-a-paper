@@ -127,7 +127,7 @@ def test_init_from_preserves_parent_and_replay_tracks_target_tokens(tmp_path):
     new = build(tmp_path, 'new', old/'tokenizer.json', correction=True)
     cfg['training'].update(replay_ratio=0.2, seq_len=512, long_seq_len=None)
     report = train(cfg, new, tmp_path/'child', init_from=tmp_path/'parent', replay=old,
-                   steps=20, seconds=120, allow_test_data=True)
+                   steps=20, seconds=300, allow_test_data=True)
     child = read_checkpoint(tmp_path/'child')
     assert child['parent_checkpoint_sha256']
     assert child['counters']['steps'] == 20

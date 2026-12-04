@@ -110,6 +110,32 @@ def test_bpe_piece_cache_matches_uncached_reference_for_unicode_and_long_pieces(
         assert tok.encode(text) == expected
 
 
+def test_findall_piece_fast_path_matches_legacy_finditer_chunks_and_token_ids():
+    import random
+    from model_as_a_paper.tokenizer import _PATTERN, pieces
+
+    texts = [
+        'Theorem 1: $\\alpha + \\beta = 3.14$.\nWe prove équality, 東京, and ω repeated. ' * 40,
+        (' ' * 80) + ('\\mathcal{F}_{i,j} ∈ ℝ². ' * 30),
+        ('x' * 130) + ' ' + (' ' * 150) + '\\begin{align}a&=b\\end{align}',
+        ''.join(random.Random(19).choices('abc XYZ_123{}\\λ日本', k=900)),
+        'ends with a newline\n',
+    ]
+
+    def legacy_pieces(text):
+        for match in _PATTERN.finditer(text):
+            raw = match.group().encode('utf-8', errors='strict')
+            for start in range(0, len(raw), 64):
+                yield raw[start:start + 64]
+
+    tok = ByteBPE.train(texts, vocab_size=320, min_frequency=2)
+    for text in texts:
+        assert list(pieces(text)) == list(legacy_pieces(text))
+        expected = tok.encode(text)
+        tok._piece_cache.clear()
+        assert tok.encode(text) == expected
+
+
 def test_bpe_merges_reduce_positions_and_deterministic():
     text = 'abcdefgh abcdefgh abcdefgh ' * 40
     a = ByteBPE.train([text], vocab_size=280)
