@@ -40,7 +40,7 @@ def preflight(config, corpus_path, *, replay=None, parent=None, device='cpu',
             raise ValueError('test-only replay cannot be used in scientific training')
     for source in (corpus, replay_corpus):
         if source is None: continue
-        if not any(r['split'] == 'train' for r in source.records):
+        if not source.record_value_counts('split').get('train', 0):
             raise ValueError('no training records in required corpus')
         WindowDataset(source, 'train', cfg.seq_len)
         if cfg.long_seq_len and cfg.long_seq_len != cfg.seq_len:
@@ -81,7 +81,7 @@ def preflight(config, corpus_path, *, replay=None, parent=None, device='cpu',
         'estimated_state_mib': round((16 * params)/(1024**2), 1),
         'memory_note': 'FP32 parameters + gradients + Adam two moments only; excludes activations, logits, CUDA workspace and caches',
         'corpus_tokens': corpus.manifest['tokens'],
-        'train_documents': sum(r['split'] == 'train' for r in corpus.records),
+        'train_documents': corpus.record_value_counts('split').get('train', 0),
         'train_windows': len(dataset),
         'split_counts': corpus.manifest['split_counts'],
         'actual_vocab_size': corpus.manifest['actual_vocab_size'],

@@ -122,10 +122,9 @@ def release_audit(path, pilot):
         raise ValueError("corpus audit does not describe this research release")
     if not pilot:
         basis_counts = report.get("research_basis_counts", {})
-        observed = {r["research_basis_status"] for r in data.records}
+        observed = set(data.record_unique_values("research_basis_status"))
         if (sum(basis_counts.values()) != len(data.records) or not observed
-                or not observed.issubset(basis_counts)
-                or any(r["research_basis_status"] not in basis_counts for r in data.records)):
+                or not observed.issubset(basis_counts)):
             raise ValueError("corpus audit omits or miscounts research-use basis statuses")
     data.require_holdouts()
     return report

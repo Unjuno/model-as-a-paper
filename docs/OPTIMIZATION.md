@@ -188,4 +188,10 @@ Drive上の保存は、一時ディレクトリへの全ファイルコピー、
 
 測定条件と各値は[L4 JSON](l4_production_shape_bench.json)および[T4 JSON](t4_production_shape_bench.json)に保存した。これらの短いperformance-only runは全コーパス学習の品質評価ではない。Notebookの初期sequence scheduleと有効batchは`configs/map44.json`に戻し、短い旧pilot向け512/4,096条件を本学習に流用しない。
 
+### 論文メタデータ監査のArrow集計
+
+数百万件の全論文メタデータに対し、split・kind・権利根拠の確認、holdout収集、漏洩検査で全17列をPython辞書化していた経路を、必要列だけのArrow集計へ変更した。一般JSON corpusの既存経路と、holdoutのpaper ID・group ID・本文SHA-256照合は維持する。行イテレータを禁止した回帰テストでrelease audit、preflight、Trainer初期化、holdout収集と漏洩検出を確認した。
+
+固定シャード33の先頭4,096行を使う比較では、split存在確認・全paper確認・train件数の3判定が、従来実装で40.935 ms / 13.066 ms、Arrow実装で4.529 ms / 0.126 msだった。各判定の出力は一致し、空表・欠落split・null・混在kindを含む6 edge casesも一致した。この抜粋は17列を持つ実ParquetからのCPU microbenchmarkであり、起動全体や全コーパス処理の短縮率を示さない。全CPUテスト131件が通過した。GPU学習設定・学習トークン・44,577,280個のモデルパラメータは変えていない。
+
 \n

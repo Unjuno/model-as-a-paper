@@ -182,10 +182,29 @@ class Corpus:
         if last != n: raise ValueError('unindexed tokens')
 
     def require_holdouts(self):
-        present = {row['split'] for row in self.records}
+        present = set(self.record_unique_values('split'))
         for split in ('validation', 'test'):
             if split not in present:
                 raise ValueError(f'no papers in {split} split; held-out evaluation is required')
+
+    def record_unique_values(self, name):
+        """Return distinct metadata values without materializing block rows."""
+        if self.blocks is not None:
+            import pyarrow.compute as pc
+            return pc.unique(self.blocks.records.table[name]).to_pylist()
+        return list(dict.fromkeys(record[name] for record in self.records))
+
+    def record_value_counts(self, name):
+        """Count a metadata column directly in Arrow for immutable block corpora."""
+        if self.blocks is not None:
+            import pyarrow.compute as pc
+            counts = pc.value_counts(self.blocks.records.table[name]).to_pylist()
+            return {row['values']: row['counts'] for row in counts}
+        counts = {}
+        for record in self.records:
+            value = record[name]
+            counts[value] = counts.get(value, 0) + 1
+        return counts
 
 
 class WindowDataset:

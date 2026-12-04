@@ -82,6 +82,15 @@ def collect_holdouts(*corpora):
     result = {'paper_ids': set(), 'group_ids': set(), 'source_hashes': set()}
     for corpus in corpora:
         if corpus is None: continue
+        if corpus.blocks is not None:
+            import pyarrow.compute as pc
+            table = corpus.blocks.records.table
+            split = table['split']
+            held = table.filter(pc.or_kleene(pc.is_null(split), pc.not_equal(split, 'train')))
+            result['paper_ids'].update(canonical_id(value) for value in held['paper_id'].to_pylist())
+            result['group_ids'].update(held['group_id'].to_pylist())
+            result['source_hashes'].update(held['source_sha256'].to_pylist())
+            continue
         for record in corpus.records:
             if record['split'] == 'train': continue
             result['paper_ids'].add(canonical_id(record['paper_id']))
@@ -93,6 +102,19 @@ def collect_holdouts(*corpora):
 def protect_holdouts(corpus, protected):
     if corpus is None: return
     papers, groups, hashes = (set(protected[k]) for k in ('paper_ids', 'group_ids', 'source_hashes'))
+    if corpus.blocks is not None:
+        import pyarrow as pa
+        import pyarrow.compute as pc
+        table = corpus.blocks.records.table
+        split = table['split']
+        train = table.filter(pc.equal(split, 'train'))
+        if papers and any(canonical_id(value) in papers for value in train['paper_id'].to_pylist()):
+            raise ValueError('held-out paper/group/content would enter training or replay')
+        if groups and pc.any(pc.is_in(train['group_id'], value_set=pa.array(sorted(groups), type=pa.string()))).as_py():
+            raise ValueError('held-out paper/group/content would enter training or replay')
+        if hashes and pc.any(pc.is_in(train['source_sha256'], value_set=pa.array(sorted(hashes), type=pa.string()))).as_py():
+            raise ValueError('held-out paper/group/content would enter training or replay')
+        return
     for r in corpus.records:
         if r['split'] != 'train': continue
         ids = {canonical_id(r['paper_id'])}
@@ -112,7 +134,8 @@ class Trainer:
             raise ValueError('compile_model must be a boolean runtime override')
         if corpus.manifest['test_only'] and not allow_test_data:
             raise ValueError('test-only corpus is forbidden without explicit opt-in')
-        if not corpus.manifest['test_only'] and all(r['kind'] == 'paper' for r in corpus.records):
+        if (not corpus.manifest['test_only']
+                and set(corpus.record_unique_values('kind')).issubset({'paper'})):
             corpus.require_holdouts()
         if model_cfg.vocab_size != corpus.tokenizer.capacity: raise ValueError('vocabulary mismatch')
         if max(cfg.seq_len, cfg.long_seq_len or cfg.seq_len) > model_cfg.max_seq_len:

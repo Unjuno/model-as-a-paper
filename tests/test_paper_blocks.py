@@ -10,7 +10,7 @@ from model_as_a_paper.training import read_checkpoint, train
 from test_training import config
 
 
-def make_corpus(tmp_path):
+def make_corpus(tmp_path, *, test_only=True):
     pytest.importorskip("pyarrow")
     pytest.importorskip("duckdb")
     from scripts.pack_paper_blocks import pack
@@ -20,13 +20,14 @@ def make_corpus(tmp_path):
         text = f"Paper {i}. " * (3+i)
         ids = np.array([tok.bos_id, *tok.encode(text), tok.eos_id])
         row = dict(paper_id=str(i), group_id=f"group:{i}", split=split, kind="paper",
-                   source_sha256=hashlib.sha256(text.encode()).hexdigest(), source_kind="test_fixture",
+                   source_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                   source_kind="test_fixture" if test_only else "arxiv",
                    version="fixture", license="fixture", source_repo="fixture", source_revision="fixture",
                    source_file="fixture", research_basis="fixture", research_basis_status="explicit-license",
                    rights_jurisdiction="fixture", license_conditions="fixture")
         rows.append((row,ids))
     output = tmp_path/"blocks"
-    pack(rows, tok, output, 40, "fixture", test_only=True)
+    pack(rows, tok, output, 40, "fixture", test_only=test_only)
     return output, rows
 
 
@@ -48,6 +49,66 @@ def test_paper_block_windows_cover_all_targets_and_verify_files(tmp_path):
     with pytest.raises(ValueError, match="checksum"):
         for spec in corrupt.manifest["blocks"]:
             corrupt.blocks.read(spec["start"], spec["start"]+1)
+
+
+def test_block_record_summaries_use_arrow_without_materializing_rows(tmp_path, monkeypatch):
+    path, rows = make_corpus(tmp_path, test_only=False)
+    data = Corpus(path)
+
+    import json
+    from model_as_a_paper.data import digest
+    from scripts import colab_paper_data
+    audit = dict(revision=colab_paper_data.REVISION, corpus_sha256=digest(path/'manifest.json'),
+                 split_counts=data.manifest['split_counts'], research_basis_counts={'explicit-license': 4})
+    (path/'research_audit.json').write_text(json.dumps(audit))
+
+    def unexpected_iteration(_self):
+        raise AssertionError("block record summaries must use Arrow columns")
+
+    monkeypatch.setattr(type(data.records), "__iter__", unexpected_iteration)
+
+    assert set(data.record_unique_values("split")) == {"train", "validation", "test"}
+    assert data.record_value_counts("split") == {"train": 2, "validation": 1, "test": 1}
+    data.require_holdouts()
+    assert colab_paper_data.release_audit(path, False) == audit
+
+    from model_as_a_paper.readiness import preflight
+    cfg = config()
+    assert preflight(cfg, path)['train_documents'] == 2
+
+    from model_as_a_paper.model import ModelConfig
+    from model_as_a_paper.training import (TrainConfig, Trainer, collect_holdouts,
+                                           protect_holdouts)
+    heldouts = collect_holdouts(data)
+    assert heldouts['paper_ids'] == ['1', '3']
+    protect_holdouts(data, heldouts)
+    with pytest.raises(ValueError, match='held-out'):
+        protect_holdouts(data, {'paper_ids': ['0'], 'group_ids': [], 'source_hashes': []})
+    with pytest.raises(ValueError, match='held-out'):
+        protect_holdouts(data, {'paper_ids': [], 'group_ids': ['group:0'], 'source_hashes': []})
+    with pytest.raises(ValueError, match='held-out'):
+        protect_holdouts(data, {'paper_ids': [], 'group_ids': [],
+                                'source_hashes': [rows[0][0]['source_sha256']]})
+    Trainer(data, ModelConfig(**cfg['model']), TrainConfig(**cfg['training']))
+
+
+def test_arrow_holdout_filters_match_row_semantics_for_null_splits():
+    import pyarrow as pa
+    from types import SimpleNamespace
+    from model_as_a_paper.paper_blocks import BlockRecords
+    from model_as_a_paper.training import collect_holdouts, protect_holdouts
+
+    table = pa.table({
+        'split': ['validation', 'test', None],
+        'paper_id': ['held-v1', 'held-v2', 'unassigned'],
+        'group_id': ['g-validation', 'g-test', 'g-unassigned'],
+        'source_sha256': ['h-validation', 'h-test', 'h-unassigned'],
+    })
+    corpus = SimpleNamespace(blocks=SimpleNamespace(records=BlockRecords(table)),
+                             records=BlockRecords(table))
+    heldouts = collect_holdouts(corpus)
+    assert heldouts['paper_ids'] == ['held-', 'unassigned']
+    protect_holdouts(corpus, heldouts)
 
 
 def test_verified_partition_pack_skips_redundant_full_token_scans(tmp_path, monkeypatch):
