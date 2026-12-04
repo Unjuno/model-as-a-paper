@@ -206,3 +206,19 @@ def test_finalizer_quarantines_verified_near_copy_across_splits(tmp_path, monkey
     assert report["research_basis_counts"]=={"explicit-license":4}
     assert report["recovered_papers"]==1 and report["recovered_tokens"]>0
     assert Corpus(tmp_path/"full").manifest["test_only"]
+
+
+def test_finalizer_u16_decoder_matches_tokenizer_and_rejects_invalid_views():
+    import numpy as np
+    from model_as_a_paper.tokenizer import ByteBPE
+    from scripts.finalize_research_corpus import _decode_u16
+
+    tokenizer = ByteBPE(capacity=300)
+    text = "研究論文 α + x = 12\\section{結果}"
+    ids = np.asarray(tokenizer.encode(text), dtype="<u2")
+    assert _decode_u16(tokenizer, ids) == tokenizer.decode(ids.tolist()) == text
+    assert _decode_u16(tokenizer, ids[:0]) == ""
+    with pytest.raises(ValueError, match="little-endian uint16"):
+        _decode_u16(tokenizer, ids.astype(np.uint8))
+    with pytest.raises(ValueError, match="unknown or unused token ID"):
+        _decode_u16(tokenizer, np.asarray([300], dtype="<u2"))

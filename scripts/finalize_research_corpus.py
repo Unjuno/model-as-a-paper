@@ -19,6 +19,17 @@ from scripts.pack_paper_blocks import pack
 from scripts.paper_similarity import band_keys, word_grams
 
 
+def _decode_u16(tokenizer, ids):
+    """Decode saved little-endian token slices without Python-side ID checks."""
+    if ids.dtype != np.dtype("<u2"):
+        raise ValueError("saved token IDs must be little-endian uint16")
+    if not ids.size:
+        return ""
+    if ids.max() >= len(tokenizer.tokens):
+        raise ValueError("unknown or unused token ID")
+    return b"".join(map(tokenizer.tokens.__getitem__, ids.tolist())).decode("utf-8")
+
+
 def finalize(work, prior_path, output, block_tokens):
     if output.exists():
         raise FileExistsError(output)
@@ -98,7 +109,7 @@ def finalize(work, prior_path, output, block_tokens):
         old = {}
         for r in parent.records:
             ids=parent.tokens[r["start"]:r["end"]]
-            grams=word_grams(parent.tokenizer.decode(ids[1:-1].tolist()))
+            grams=word_grams(_decode_u16(parent.tokenizer, ids[1:-1]))
             old[r["source_sha256"]]=grams
             db.execute("INSERT INTO signatures VALUES (?, ?, ?, ?, true)",
                        [r["source_sha256"],r["split"],len(grams),band_keys(grams)])
@@ -124,7 +135,7 @@ def finalize(work, prior_path, output, block_tokens):
                 return old[h]
             source, start, end, recovered = locations[h]
             ids=mapping(source,recovered)[start+1:end-1]
-            return word_grams(parent.tokenizer.decode(ids.tolist()))
+            return word_grams(_decode_u16(parent.tokenizer, ids))
         pairs = db.execute("""
             SELECT DISTINCT a.sha, a.split, a.historical, b.sha, b.split, b.historical
             FROM bands a JOIN sizes s ON a.band=s.band

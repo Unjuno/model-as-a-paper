@@ -137,3 +137,7 @@ Drive上の保存は、一時ディレクトリへの全ファイルコピー、
 さらに文書内cacheを64 UTF-8 bytes以下の正規表現一致文字列で引くようにし、繰り返し単語や空白の再UTF-8化を省いた。64 bytesを超える一致は元の64-byte分割とbytes片cacheを維持する。旧Tokenizer（commit `5a1ff33`）と最終版を同じ60論文・同じ保存済みシャード列でABBA順に各2回測ると、旧版3.6989/3.4521秒、最終版1.2127/1.2742秒で中央値比2.875倍。各論文ごとのBOS/EOS付き全2,572,674 IDsは保存済み範囲と完全一致し、SHA-256は`6e35caefdab580bf5fc44b7bf778cb18dfefecc89dd910058d319b3384e8570d`。回帰テストはUnicode、64-byte境界、長い反復、無効サロゲート、cache上限を含む。これはCPU前処理1バッチの測定で、同時に他のtokenization workerが稼働していた。全50 shardや学習GPUへの速度外挿はしない。起動済みworkerには反映されない。
 
 2026-12-04 15:07 JSTの読み取り専用`py-spy`スタック採取では、稼働中8 workerすべてが`ByteBPE.encode`内でGILを保持していた。同時点で完了レシートは33/50、作業中8 shardの一時出力は0 bytesだった。これは観測時点でのCPUトークナイズ律速を示すが、現在処理中の論文や完了時刻までは示さない。起動済みworkerへ後からTokenizer変更を適用できないため、測定した改善はこの実行の残り処理には反映されない。
+
+### 全件類似度監査のuint16 decode
+
+2026-12-05、最終化処理の`np.memmap(dtype="<u2")`から`ByteBPE.decode(ids.tolist())`を呼ぶ経路を、dtype検査・NumPy上の最大ID検査の後、Tokenizerのbyte vocabularyを直接連結してUTF-8 decodeする専用関数へ置き換えた。公開Tokenizer API、候補ペアのSQL順序、近重複閾値、除外ルールは変更しない。シャード33の先頭64レコードからscreened 61論文・2,610,014 content tokensを測定し、decode単体の中央値は0.3204秒から0.1262秒（2.54倍）、decodeとword-gram fingerprint込みは0.5073秒から0.3115秒（1.63倍）だった。各復元本文のSHA-256と固定長prefix付きgram列SHA-256は全件一致した。既存近重複fixtureを旧・新実装で比較し、similarity review、監査report、manifest、packed corpus等8ファイルがbyte-for-byte一致した。測定は1 shardの先頭バッチであり、全件監査の壁時間改善率は未測定。既に起動済みの最終化PID 31968には反映されない。
