@@ -1,0 +1,76 @@
+{
+  "source": "secemp9/arxiv-complete",
+  "revision": "cee894837962fede5612cccf2a4c7cacf49b4c3a",
+  "config": "paper_text",
+  "source_rows": 2856227,
+  "source_paper_ids": 2856227,
+  "candidate_papers": 2844004,
+  "candidate_missing_from_census": 0,
+  "candidate_split_counts": {
+    "test": 142237,
+    "validation": 141959,
+    "train": 2559808
+  },
+  "scope_index_sha256": "5c28169e027da0114b7650490ebe6f24dcf765e962528a90971f2953d0dfd2dd",
+  "scope_sha256": "2b331fe09c607bae14a35712c0d145507a4b6aaf6ee755d73fdab6b66b934bca",
+  "body_census_sha256": "c7085204ba3f5287f6f2a9ac8596641bcf58b7dfe27d1f87da55b0be0a31bae6",
+  "body_structure_categories": {
+    "extra_begin_marker": {
+      "papers": 49028,
+      "body_bytes": 4724443938,
+      "train": 44145,
+      "validation": 2452,
+      "test": 2431
+    },
+    "extra_end_marker": {
+      "papers": 55182,
+      "body_bytes": 5334318240,
+      "train": 49683,
+      "validation": 2778,
+      "test": 2721
+    },
+    "fallback_path_concatenation": {
+      "papers": 32786,
+      "body_bytes": 9559786978,
+      "train": 29458,
+      "validation": 1653,
+      "test": 1675
+    },
+    "missing_marker": {
+      "papers": 26831,
+      "body_bytes": 1725386507,
+      "train": 24173,
+      "validation": 1304,
+      "test": 1354
+    },
+    "multiple_begin_and_end_markers": {
+      "papers": 16280,
+      "body_bytes": 2130641837,
+      "train": 14595,
+      "validation": 821,
+      "test": 864
+    },
+    "short_or_nul": {
+      "papers": 6852,
+      "body_bytes": 265839202,
+      "train": 6153,
+      "validation": 331,
+      "test": 368
+    },
+    "single_marker_pair": {
+      "papers": 2657045,
+      "body_bytes": 223261086973,
+      "train": 2391601,
+      "validation": 132620,
+      "test": 132824
+    }
+  },
+  "upstream_short_pdf_wrapper_flag": {
+    "papers": 2767,
+    "train": 2483,
+    "validation": 135,
+    "test": 149,
+    "note": "overlapping census signal; not the exact training wrapper rule"
+  },
+  "interpretation": "descriptive flags only; these categories do not decide training inclusion"
+}
