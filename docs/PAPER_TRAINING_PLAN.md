@@ -159,4 +159,10 @@ Google Drive APIコネクタから、以前の別runで保存済みの1,000万to
 
 別のGPU Control実験台帳で、同じリポジトリの固定commit `d32ae5ba1df27f2c93915b68e78ce67a60254c64` を使ったModal `map_training` runが4件見つかった。このcommitは本PRの現在のhead `4771b844d486d70089aa3e3b29a6cf2876ae5627` と異なる。台帳上は2件がGPU使用ありで92/94 step終了し、2件は失敗（124 step時のruntime limit、provider failure）。成功runの各checkpoint metadataは535,142,151 byteだが、cleanup stateは`unknown`。この照合でloss、コーパスmanifest、checkpoint読戻し、評価artifactは確認できず、当該source commitのmanifestも現在取得できなかった。登録sourceのpreviewは有効な料金見積りなし・`executable=false`を返した。したがってこれらは全コーパス学習や品質評価の証拠として扱わず、再開checkpointにも採用しない。
 
+### 2026-12-05: CPU suiteとDrive API probe
+
+作業branch head `8b89c5d1cc46704d818f3ef78893113bb447ad08` でCPU suiteを実行し、131 passed・1 skipped（`huggingface_hub`未導入による`tests/test_research_partitions.py`の任意依存skip）、43.92秒だった。Python 3.11 / PyTorch 2.10.0+cpuを使用し、不足していたDuckDB 2.0.1とPyArrow 25.0.1は一時依存ディレクトリに入れた。tracked sourceと`uv.lock`は変更していない。
+
+Drive FUSEを使わないColab native auth + Drive APIの実行可否を調べるため、CPU専用の[診断Notebook](../notebooks/drive_api_probe.ipynb)を追加した。Notebook JSONとPython cellのsyntaxはローカルで検査したが、Colab runtimeでの認証、1 MiB upload/downloadのSHA-256往復、Drive容量は未実行。直近のsession一覧にruntimeはなく、診断結果も受け取っていない。成功しても示すのは小ファイルのDrive API read/writeだけで、203 GBコーパスの格納・ランダム読み込み性能やcheckpointの中断復旧は別途検証が必要。本学習、全validation/test、section continuation評価は未実行であり、学習済みモデルとは扱わない。
+
 \n
