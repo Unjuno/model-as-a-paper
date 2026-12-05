@@ -175,4 +175,6 @@ Google Driveコネクタでは`MAP44M/full-corpus-run-20261205`が空と確認�
 
 Colab CLIのCPU-only `run`で同じ認証関数を試したが、`google.colab.auth.authenticate_user()`が対話UIを待ち、180秒間kernel出力がなくTimeoutErrorとなった。CLIは作成したCPU sessionを自動停止した。Drive API処理へ到達する前の停止であり、Google Driveへの書込みはない。このCLI実行経路で対話認証を代替できないことを確認したため、同じ経路は再試行しない。
 
+2026-12-06 00:49 JSTに、固定したローカル全件コピーを独立再検証した。`python .codex/verify_full_corpus.py`は exit code 0 と `status=PASS` を返し、12,152/12,152 blockの期待サイズ・SHA-256、総101,432,442,819 tokenと202,864,885,638 byte、manifest/tokenizer/records hash、50件の `paper_text/` source shard、2,739,584件すべてkind=`paper`、split group漏洩0、完全重複0を確認した。近重複候補726,035組を照合し80,441組を一致として処理済み。固定revisionは`cee894837962fede5612cccf2a4c7cacf49b4c3a`、corpus SHA-256は`e4874dcff84ce1bd6830cf93561ac6970c9f61060c48a21db1a6ec1d4b0fd697`。これはCPU上のローカル全件検証であり、前述のColab remote supervisor markerが失敗した事実は別に残す。また、データ監査PASSはDrive転送、checkpoint再開、本学習、学習後評価を意味しない。
+
 \n
