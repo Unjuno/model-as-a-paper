@@ -184,3 +184,10 @@ Colab CLIのCPU-only `run`で同じ認証関数を試したが、`google.colab.a
 本番Notebookの既存経路に合わせて同じColab CPU runtimeで`drive.mount()`を試そうとしたところ、Colab UIがNotebookにDrive内ファイルの変更権限を与える確認を表示した。その許可確認で停止し、まだ承認していない。したがってDrive FUSE mountは未検証であり、本学習Notebookを実行可能と判定しない。GPU Controlは使用せず、全件学習も開始していない。
 
 \n
+
+
+### 2026-12-06: Colabでの実行再開
+
+ユーザーの指示に従い、GPU Controlではなく実際のGoogle Colabで `notebooks/train_colab.ipynb` を開いた。Colabアカウント表示は `jnyatkysk@gmail.com`。ランタイム設定で既定選択のTesla T4を保存して接続したが、Colabは「GPUを使用するバックエンドは利用できません」と返した。CPUへ切り替える選択はせず、学習セルは開始していない。したがってGPU実測値、loss、tokens/s、VRAM、本学習は未取得。
+
+同じColab UIで `drive.mount('/content/drive')` のセルを実行したが、認証後に `ValueError: mount failed` となった。直前のDrive API 1 MiB read/write PASSとは別経路であり、このDrive FUSE失敗後も大容量のコーパス・checkpoint保存や復元は未検証。GPU Controlは使用していない。GPU allocationとFUSEのいずれも現在の実行を阻んでいるため、同条件の再試行は行っていない。
