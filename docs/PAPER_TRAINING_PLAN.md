@@ -173,4 +173,6 @@ Google Driveコネクタでは`MAP44M/full-corpus-run-20261205`が空と確認�
 
 したがってGPUは起動していない。推定一巡時間（L4約365 GPU時間、T4約800 GPU時間）に比べ、現在の残高を過去の短時間使用率で換算した上限はL4約65時間、T4約134時間で、一巡には足りない。枠の外挿だけで実行時間を保証しない。GPUを使う前にColab CPU上で[Drive API診断Notebook](../notebooks/drive_api_probe.ipynb)を実行し、表示されるアカウントをセル内で確認して、1 MiBファイルのupload/download/SHA-256照合と削除が成功する必要がある。これが成功しても大容量データ転送、random-read性能、checkpoint復元の別試験が残る。ユーザーがColab UIでこのNotebookを一度実行するまで、そのruntime固有の認証処理は完了扱いにしない。
 
+Colab CLIのCPU-only `run`で同じ認証関数を試したが、`google.colab.auth.authenticate_user()`が対話UIを待ち、180秒間kernel出力がなくTimeoutErrorとなった。CLIは作成したCPU sessionを自動停止した。Drive API処理へ到達する前の停止であり、Google Driveへの書込みはない。このCLI実行経路で対話認証を代替できないことを確認したため、同じ経路は再試行しない。
+
 \n
