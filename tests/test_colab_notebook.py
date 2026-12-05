@@ -156,3 +156,57 @@ def test_verified_partition_cleanup_failure_keeps_the_corpus_usable(tmp_path, mo
 
     assert marker.is_file()
     assert 'Could not remove verified intermediate partitions' in capsys.readouterr().out
+
+
+def test_parallel_shard_worker_commits_receipt_only_after_all_verified_files(tmp_path, monkeypatch):
+    import types
+    from scripts import prepare_full_research_shards as workers
+    from scripts.inventory_paper_text import sha256, write_json
+
+    scope = {'index_sha256': 'a' * 64}
+    entry = {'file': 'train-00000-of-00001.parquet', 'upstream_sha256': 'b' * 64}
+    tokenizer = tmp_path/'tokenizer.json'
+    tokenizer.write_text('{}', encoding='utf-8')
+    partitions, work = tmp_path/'drive', tmp_path/'work'
+    partitions.mkdir(); work.mkdir()
+    install_order = []
+    install = workers.install_file
+
+    def record_install(source, target, expected):
+        install_order.append(target.name)
+        install(source, target, expected)
+
+    def census(_entry, revision, scratch, output):
+        source = output/_entry['file']
+        source.write_bytes(b'body stats')
+        result = {'source_sha256': _entry['upstream_sha256'], 'revision': revision,
+                  'row_stats_sha256': sha256(source)}
+        write_json(source.with_suffix('.json'), result)
+        return result
+
+    def tokenize_job(job):
+        _entry, _scope, _index, _tokenizer, _scratch, temp = job
+        local = temp/Path(_entry['file']).stem
+        local.mkdir()
+        (local/'tokens.bin').write_bytes(b'tokens')
+        (local/'records.parquet').write_bytes(b'records')
+        receipt = {'shard': _entry['file'], 'identity': [_entry['upstream_sha256'], _scope['index_sha256'],
+                    'c' * 64, 'body-screen-v2'], 'files': {name: sha256(local/name)
+                    for name in ('tokens.bin', 'records.parquet')}}
+        write_json(local/'receipt.json', receipt)
+        return receipt
+
+    monkeypatch.setattr(workers, 'Corpus', lambda _path: types.SimpleNamespace(
+        tokenizer=types.SimpleNamespace(fingerprint='c' * 64)))
+    monkeypatch.setattr(workers, 'census_shard', census)
+    monkeypatch.setattr(workers, 'tokenize', tokenize_job)
+    monkeypatch.setattr(workers, 'install_file', record_install)
+
+    receipt = workers.prepare_one((entry, 'revision-1', scope, tmp_path/'index.parquet', tokenizer,
+                                   partitions, work))
+
+    part = partitions/Path(entry['file']).stem
+    assert receipt['shard'] == entry['file']
+    assert all((part/name).is_file() for name in ('tokens.bin', 'records.parquet',
+                                                   'body-stats.parquet', 'body-census.json', 'receipt.json'))
+    assert install_order[-1] == 'receipt.json'

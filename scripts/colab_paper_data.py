@@ -153,9 +153,7 @@ def ensure_pilot(work, drive_data, evidence=None):
 
 
 def ensure_full(work, drive_data, evidence=None):
-    from scripts.census_paper_bodies import census_shard
     from scripts.finalize_research_corpus import finalize
-    from scripts.tokenize_research_shards import tokenize
     previous=ensure_previous(work)
     inventory_file,scope_file=prepare_index(work,previous,evidence)
     scope=json.loads(scope_file.read_text())
@@ -170,6 +168,7 @@ def ensure_full(work, drive_data, evidence=None):
     partitions.mkdir(parents=True,exist_ok=True)
     receipts=[]
     tokenizer_hash = Corpus(previous).tokenizer.fingerprint
+    pending = []
     for entry in inventory["shards"]:
         name=entry["file"]
         part=partitions/Path(name).stem
@@ -182,24 +181,32 @@ def ensure_full(work, drive_data, evidence=None):
                     or census["row_stats_sha256"] != sha256(part/"body-stats.parquet")):
                 raise ValueError(f"persistent partition differs for {name}")
         else:
-            # At most one compressed source shard is needed in local scratch.
-            with tempfile.TemporaryDirectory(dir=work) as tmp:
-                scratch=Path(tmp)
-                census_dir=scratch/"census"
-                census_dir.mkdir()
-                census=census_shard(entry,REVISION,scratch,census_dir)
-                r=tokenize((entry,scope,index,previous/"tokenizer.json",scratch,scratch))
-                local=scratch/Path(name).stem
-                for fn,h in r["files"].items():
-                    install_file(local/fn,part/fn,h)
-                install_file(census_dir/name,part/"body-stats.parquet",census["row_stats_sha256"])
-                install_file(census_dir/Path(name).with_suffix(".json"),part/"body-census.json",
-                             sha256(census_dir/Path(name).with_suffix(".json")))
-                install_file(local/"receipt.json",part/"receipt.json",sha256(local/"receipt.json"))
+            pending.append(entry)
+            continue
         receipts.append(r)
         print(f"Verified source partitions {len(receipts)} / {len(inventory['shards'])}",flush=True)
+    if pending:
+        workers = min(2, len(pending))
+        print(f"Preparing {len(pending)} remaining source partitions with {workers} CPU workers", flush=True)
+        run_module("prepare_full_research_shards", "--inventory", inventory_file,
+                   "--scope", scope_file, "--tokenizer", previous/"tokenizer.json",
+                   "--partitions", partitions, "--work", work, "--workers", workers)
+        for entry in pending:
+            part = partitions/Path(entry["file"]).stem
+            r = json.loads((part/"receipt.json").read_text())
+            if (r["identity"] != [entry["upstream_sha256"],scope["index_sha256"],tokenizer_hash,"body-screen-v2"]
+                    or any(sha256(part/k)!=v for k,v in r["files"].items())):
+                raise ValueError(f"persistent partition differs for {entry['file']}")
+            census = json.loads((part/"body-census.json").read_text())
+            if (census["source_sha256"] != entry["upstream_sha256"] or census["revision"] != REVISION
+                    or census["row_stats_sha256"] != sha256(part/"body-stats.parquet")):
+                raise ValueError(f"persistent body census differs for {entry['file']}")
+            receipts.append(r)
+            print(f"Verified source partitions {len(receipts)} / {len(inventory['shards'])}",flush=True)
     if sum(r["candidate_papers"] for r in receipts)!=scope["candidate_papers"]:
         raise ValueError("full research-use population coverage mismatch")
+    receipts_by_shard = {r["shard"]: r for r in receipts}
+    receipts = [receipts_by_shard[entry["file"]] for entry in inventory["shards"]]
     write_json(partitions/"partitions.json",dict(revision=REVISION,index_sha256=scope["index_sha256"],
                scope_sha256=sha256(scope_file),tokenizer_sha256=tokenizer_hash,partitions=receipts))
     # Assemble immutable blocks on the persistent volume, so the local VM
