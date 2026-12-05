@@ -155,4 +155,8 @@ Google Drive APIコネクタから、以前の別runで保存済みの1,000万to
 
 本学習は開始していない。直近のT4残高は177.23 CU、使用率1.32 CU/h。事前の短期pilot計測31,595 train target/sを91,289,511,599 train target一巡に単純適用すると約800時間で、現在残高だけでは一巡できない。これは実測の全コーパスrun時間ではなく、Drive I/O・validation・切断の余裕を含まない下限的な速度外挿である。Driveのマウントまたは同等の安全な保存経路と必要compute枠を確保し、実コーパス再開checkpointの往復試験を通すまで学習を開始しない。実学習loss、全validation/test、続き生成、学習後の保存・再開は未測定である。
 
+### 2026-12-05: GPU Control runの照合
+
+別のGPU Control実験台帳で、同じリポジトリの固定commit `d32ae5ba1df27f2c93915b68e78ce67a60254c64` を使ったModal `map_training` runが4件見つかった。このcommitは本PRの現在のhead `4771b844d486d70089aa3e3b29a6cf2876ae5627` と異なる。台帳上は2件がGPU使用ありで92/94 step終了し、2件は失敗（124 step時のruntime limit、provider failure）。成功runの各checkpoint metadataは535,142,151 byteだが、cleanup stateは`unknown`。この照合でloss、コーパスmanifest、checkpoint読戻し、評価artifactは確認できず、当該source commitのmanifestも現在取得できなかった。登録sourceのpreviewは有効な料金見積りなし・`executable=false`を返した。したがってこれらは全コーパス学習や品質評価の証拠として扱わず、再開checkpointにも採用しない。
+
 \n
