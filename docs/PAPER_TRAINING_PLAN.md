@@ -177,4 +177,10 @@ Colab CLIのCPU-only `run`で同じ認証関数を試したが、`google.colab.a
 
 2026-12-06 00:49 JSTに、固定したローカル全件コピーを独立再検証した。`python .codex/verify_full_corpus.py`は exit code 0 と `status=PASS` を返し、12,152/12,152 blockの期待サイズ・SHA-256、総101,432,442,819 tokenと202,864,885,638 byte、manifest/tokenizer/records hash、50件の `paper_text/` source shard、2,739,584件すべてkind=`paper`、split group漏洩0、完全重複0を確認した。近重複候補726,035組を照合し80,441組を一致として処理済み。固定revisionは`cee894837962fede5612cccf2a4c7cacf49b4c3a`、corpus SHA-256は`e4874dcff84ce1bd6830cf93561ac6970c9f61060c48a21db1a6ec1d4b0fd697`。これはCPU上のローカル全件検証であり、前述のColab remote supervisor markerが失敗した事実は別に残す。また、データ監査PASSはDrive転送、checkpoint再開、本学習、学習後評価を意味しない。
 
+### 2026-12-06: Colab内Drive API診断
+
+更新済みのCPU専用診断NotebookをColab UIで実行した。ランタイムはCPUで、GPUは割り当てていない。Colab内のDrive API認証を確認し、1,048,602 byteの一時ファイルを新規作成、全byteとSHA-256を読戻し照合してから削除した。診断結果JSONはDriveへ保存され、Driveコネクタで読戻しを確認した。報告された上限は5,497,558,138,880 byte、使用量7,814,745,633 byte、空き5,489,743,393,247 byteで、202,864,885,638 byteのtoken block全量は容量上収まる。これはDrive APIの小ファイル往復と申告容量のみを確認する。203 GB corpus転送、実データの復元速度、resumable uploadの大容量挙動、原子的checkpoint切替・排他lock・中断復旧はまだ検証していない。
+
+本番Notebookの既存経路に合わせて同じColab CPU runtimeで`drive.mount()`を試そうとしたところ、Colab UIがNotebookにDrive内ファイルの変更権限を与える確認を表示した。その許可確認で停止し、まだ承認していない。したがってDrive FUSE mountは未検証であり、本学習Notebookを実行可能と判定しない。GPU Controlは使用せず、全件学習も開始していない。
+
 \n
