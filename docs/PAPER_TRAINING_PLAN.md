@@ -145,4 +145,14 @@ Notebookのsource pin `7c87b0c73fae0f047b6924105ea7b5134d6c2dc6`でT4、FP16、4
 
 2026-12-05に本番予定のsequence length 1,024→2,048、32,768 tokens/updateでL4/BF16とT4/FP16を再測定した。microbatch 8/16の速度はほぼ同じで、16はVRAMを大きく増やし、T4では長文脈でOOMになったためNotebookは8を採用する。有効batchはgradient accumulationで保ち、短いpilot向けの512/4,096条件を本学習に使わない。v1の重複隔離前上限へこの速度を単純適用した理想step時間はL4約15.2日、T4約33.6日。短時間のColab表示はL4で2.73 units/hour・残高193.61 units、T4で1.32 units/hour・残高193.58 unitsで、測定終了後残高は193.47 unitsだった。この残高で一巡を賄える保証はない。追加compute unitの購入はしていない。各測定と制限は[本番shape測定](OPTIMIZATION.md)に記録した。これらは270-paper train-only pilotの速度測定であり、全コーパスの学習品質・Drive込みの速度・完了時間を示すものではない。
 
+## 2026-12-05: 全コーパス転送・Colab監査の実行記録
+
+固定した配布元revision `cee894837962fede5612cccf2a4c7cacf49b4c3a` から作成した本文専用コーパスをT4 runtimeへ転送した。監査対象は2,739,584論文、101,432,442,819予測token、12,152 token block（合計202,864,885,638 byte）。分割はtrain 2,465,865論文、validation 136,767、test 136,952。入力prefixは`paper_text/`のみで、PDF・原資料は含めていない。研究根拠台帳は明示ライセンス657,912本と日本法30条の4の適用候補2,081,672本を区別する。後者の件数は個別論文への法的適用を確定しない。
+
+T4上のfull-corpus verifierは、本文prefix・split件数・論文グループ漏洩0・完全重複0・近重複候補比較726,035組と一致数80,441組を検査し、12,152 blockのサイズとSHA-256、総token byte数のassertionを実行した。処理後のJSON報告生成が存在しない`manifest['revision']`を参照して`KeyError`となり、Colab supervisorの正式な`full_transfer_acceptance.json`は作られなかった。保存済みexecution logでは例外が最終report式にあり、最後のblock loopと総byte数assertion後に起きたことを確認した。従って監査記録の状態は**PASS_WITH_REPORT_SERIALIZATION_ERROR**であり、Colabが正式なPASS markerを書いたとは扱わない。203GBの全hash loopは再実行していない。
+
+Google Drive APIコネクタから、以前の別runで保存済みの1,000万token pilot checkpoint（SHA-256 `38ab3a2af87179daf1d6572a4c125319c34ea1bb408cb6aa5842ab8e5adda879`）とmetadataを読み出せることは確認済み。このpilotは全コーパスrunの初期重み・学習結果ではない。今回のColab T4では`drive.mount('/content/drive')`の認証承認後もcredential propagationがHTTP 400となり、読み取り専用probeで`/content/drive/MyDrive`が存在しないことを確認した。アカウント選択画面でCLIのGoogleアカウントを明示選択した1回のsetup retryも同じ結果だった。Colab CLI 0.8.0のmount経路ではDrive FUSE保存・復元を検証できていないため、今回の全コーパスについてDrive checkpointは未作成である。これ以上の同一mount再試行はしていない。
+
+本学習は開始していない。直近のT4残高は177.23 CU、使用率1.32 CU/h。事前の短期pilot計測31,595 train target/sを91,289,511,599 train target一巡に単純適用すると約800時間で、現在残高だけでは一巡できない。これは実測の全コーパスrun時間ではなく、Drive I/O・validation・切断の余裕を含まない下限的な速度外挿である。Driveのマウントまたは同等の安全な保存経路と必要compute枠を確保し、実コーパス再開checkpointの往復試験を通すまで学習を開始しない。実学習loss、全validation/test、続き生成、学習後の保存・再開は未測定である。
+
 \n
