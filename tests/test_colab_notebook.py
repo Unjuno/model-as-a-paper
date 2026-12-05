@@ -55,6 +55,8 @@ def test_colab_pins_dataset_and_generates_privately():
     assert 'if not torch.cuda.is_available()' in cells[0]
     assert "'cee894837962fede5612cccf2a4c7cacf49b4c3a'" in cells[3] and 'DATA_REVISION == REVISION' in cells[3]
     assert 'PARENT = None' in cells[5]
+    assert "INITIALIZATION = 'from-scratch'" in cells[5]
+    assert 'json.dumps([cfg, pilot.fingerprint, INITIALIZATION]' in cells[6]
     assert 'restore(BASE/' not in cells[5] and 'PARENT_SHA' not in cells[5]
     assert 'observe_checkpoint(RUN, DRIVE_RUN)' in cells[-2]
     assert 'training_milestones(current, limit)' in cells[-2]
