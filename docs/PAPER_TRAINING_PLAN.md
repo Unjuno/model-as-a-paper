@@ -165,4 +165,12 @@ Google Drive APIコネクタから、以前の別runで保存済みの1,000万to
 
 Drive FUSEを使わないColab native auth + Drive APIの実行可否を調べるため、CPU専用の[診断Notebook](../notebooks/drive_api_probe.ipynb)を追加した。Notebook JSONとPython cellのsyntaxはローカルで検査したが、Colab runtimeでの認証、1 MiB upload/downloadのSHA-256往復、Drive容量は未実行。直近のsession一覧にruntimeはなく、診断結果も受け取っていない。成功しても示すのは小ファイルのDrive API read/writeだけで、203 GBコーパスの格納・ランダム読み込み性能やcheckpointの中断復旧は別途検証が必要。本学習、全validation/test、section continuation評価は未実行であり、学習済みモデルとは扱わない。
 
+### 2026-12-05 23:25 JST: ADC認証とColab/Driveの現状
+
+過去にユーザーが完了したGoogle ADC認証を使い、WSLから`colab --auth=adc sessions`を実行した。Googleログインの再入力なしで応答し、active sessionは0件だった。同じ認証方式の`colab --auth=adc usage`は残高177.12 compute units、使用率0.00/hour、active assignments 0を返した。既定のColab CLI認証は暗号化keyringのパスワード入力を要求するため中断し、パスワードを取得・記録していない。GPU Control経由は別系統で、Sites側`GOOGLE_COLAB_OAUTH_NOT_CONFIGURED`により未接続のまま。
+
+Google Driveコネクタでは`MAP44M/full-corpus-run-20261205`が空と確認した。`paper-text-cee89483`にはmanifestと約16.8 MBの転送probeしかなく、203 GBの全token blockや本番checkpointはDriveに存在しない。Google Driveアカウント接続済みという事実だけでは、Colabランタイム内のDrive API資格情報を検証できない。
+
+したがってGPUは起動していない。推定一巡時間（L4約365 GPU時間、T4約800 GPU時間）に比べ、現在の残高を過去の短時間使用率で換算した上限はL4約65時間、T4約134時間で、一巡には足りない。枠の外挿だけで実行時間を保証しない。GPUを使う前にColab CPU上で[Drive API診断Notebook](../notebooks/drive_api_probe.ipynb)を実行し、表示されるアカウントをセル内で確認して、1 MiBファイルのupload/download/SHA-256照合と削除が成功する必要がある。これが成功しても大容量データ転送、random-read性能、checkpoint復元の別試験が残る。ユーザーがColab UIでこのNotebookを一度実行するまで、そのruntime固有の認証処理は完了扱いにしない。
+
 \n
