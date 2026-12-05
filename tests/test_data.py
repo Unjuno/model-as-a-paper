@@ -160,6 +160,38 @@ def test_findall_piece_fast_path_matches_legacy_finditer_chunks_and_token_ids():
         assert tok.encode(text) == expected
 
 
+def test_heap_bpe_piece_encoding_matches_reference_merge_order():
+    import random
+    from model_as_a_paper.tokenizer import ByteBPE, pieces
+
+    texts = [
+        ('Theorem 17: $\\alpha + \\beta = 3.14$; 東京 Ω. ' * 30),
+        ''.join(random.Random(731).choices('abcdef XYZ_123{}\\λ日本', k=2400)),
+        ('x' * 64) + (' ' * 64) + ('\\begin{align}a&=b\\end{align}' * 20),
+    ]
+    tok = ByteBPE.train(texts, vocab_size=512, min_frequency=1)
+
+    def reference(piece):
+        word = tuple(piece)
+        while len(word) > 1:
+            choices = ((tok.ranks[pair], pair)
+                       for pair in zip(word, word[1:]) if pair in tok.ranks)
+            selected = min(choices, default=None)
+            if selected is None:
+                break
+            rank, pair = selected
+            word = tok._merge(word, pair, 260 + rank)
+        return word
+
+    checked = set()
+    for text in texts:
+        for piece in pieces(text):
+            if piece not in checked:
+                assert tok._compute_piece(piece) == reference(piece)
+                checked.add(piece)
+    assert len(checked) > 100
+
+
 def test_bpe_merges_reduce_positions_and_deterministic():
     text = 'abcdefgh abcdefgh abcdefgh ' * 40
     a = ByteBPE.train([text], vocab_size=280)

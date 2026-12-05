@@ -132,15 +132,53 @@ class ByteBPE:
         return word
 
     def _compute_piece(self, piece):
-        word = tuple(piece)
-        while len(word) > 1:
-            choices = ((self.ranks[p], p) for p in zip(word, word[1:]) if p in self.ranks)
-            selected = min(choices, default=None)
-            if selected is None:
-                break
-            rank, pair = selected
-            word = self._merge(word, pair, 260 + rank)
-        return word
+        # Reproduce repeated left-to-right minimum-rank BPE merges without
+        # rescanning the whole piece after every merge. Pieces are capped at
+        # 64 bytes, but full-corpus tokenization invokes this for billions of
+        # short fragments, so the heap avoids quadratic Python work.
+        values = list(piece)
+        size = len(values)
+        if size < 2 or not self.ranks:
+            return tuple(values)
+        previous = [i - 1 for i in range(size)]
+        following = [i + 1 for i in range(size)]
+        following[-1] = -1
+        alive = [True] * size
+        heap = []
+
+        def offer(left):
+            right = following[left]
+            if right >= 0:
+                rank = self.ranks.get((values[left], values[right]))
+                if rank is not None:
+                    # Index breaks equal-rank ties exactly as min(zip(...)) did.
+                    heapq.heappush(heap, (rank, left, values[left], values[right]))
+
+        for i in range(size - 1):
+            offer(i)
+        while heap:
+            rank, left, left_value, right_value = heapq.heappop(heap)
+            right = following[left]
+            if (not alive[left] or right < 0 or not alive[right]
+                    or values[left] != left_value or values[right] != right_value
+                    or self.ranks.get((left_value, right_value)) != rank):
+                continue
+            values[left] = 260 + rank
+            alive[right] = False
+            after = following[right]
+            following[left] = after
+            if after >= 0:
+                previous[after] = left
+            offer(previous[left]) if previous[left] >= 0 else None
+            offer(left)
+
+        result = []
+        cursor = 0
+        while cursor >= 0:
+            if alive[cursor]:
+                result.append(values[cursor])
+            cursor = following[cursor]
+        return tuple(result)
 
     def decode(self, ids, errors='strict'):
         if any(i < 0 or i >= len(self.tokens) for i in ids):
