@@ -191,3 +191,7 @@ Colab CLIのCPU-only `run`で同じ認証関数を試したが、`google.colab.a
 ユーザーの指示に従い、GPU Controlではなく実際のGoogle Colabで `notebooks/train_colab.ipynb` を開いた。Colabアカウント表示は `jnyatkysk@gmail.com`。ランタイム設定で既定選択のTesla T4を保存して接続したが、Colabは「GPUを使用するバックエンドは利用できません」と返した。CPUへ切り替える選択はせず、学習セルは開始していない。したがってGPU実測値、loss、tokens/s、VRAM、本学習は未取得。
 
 同じColab UIで `drive.mount('/content/drive')` のセルを実行したが、認証後に `ValueError: mount failed` となった。直前のDrive API 1 MiB read/write PASSとは別経路であり、このDrive FUSE失敗後も大容量のコーパス・checkpoint保存や復元は未検証。GPU Controlは使用していない。GPU allocationとFUSEのいずれも現在の実行を阻んでいるため、同条件の再試行は行っていない。
+
+2026-12-06 JST、Google Colab CLIのADC経路でT4セッションを割り当て、`torch.cuda.is_available()`、CUDA、PyTorch、native BF16、GPU名、VRAMを実カーネルで確認した（Tesla T4、CUDA 13.0、PyTorch 2.14.1+cu130、BF16 true、VRAM 15,637,086,208 byte）。これはNotebookのGPU検査セルと同等の読み取り確認であり、学習更新ではない。続けてCLIのDrive mountを実行したが、Colabの対話承認が別の既存L4 endpoint向け認証タブに開き、T4 mount完了は確認できなかった。T4セッションはmount処理中にBUSYとなり、その後停止した。
+
+同日、別のColab CLI T4セッションへNotebookのセル01ファイルを転送した。アップロードログはあるが、セル実行開始時にCLIが `RuntimeError: Connection was lost` を返した。Colab実行ログにもupload以外のexecution eventがなく、同じカーネルへの接続再試行もtimeoutした。このT4セッションも停止した。よって、Notebookセル実行、依存導入、Drive認可、GPU forward/backward、optimizer更新、GPU smoke、データ準備、本学習はこの試行では一切確認していない。割当T4の存在と実行可能なカーネル接続は別条件である。GPU Controlへの切替や、既存CPUセッションの停止はしていない。
