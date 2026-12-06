@@ -18,12 +18,17 @@ def test_colab_checkout_cell_can_be_rerun_from_repository_directory(tmp_path):
     source = code_cells()[1]
     commit = re.search(r"COMMIT = '([0-9a-f]{40})'", source).group(1)
     remote = tmp_path/'remote'
-    subprocess.run(['git', 'init', '-q', str(remote)], check=True)
-    subprocess.run(['git', '-C', str(remote), '-c', 'user.name=test', '-c', 'user.email=test@localhost',
-                    'commit', '-q', '--allow-empty', '-m', 'fixture'], check=True)
+    subprocess.run(['git', 'init', '-q', '-b', 'feat/trainable-map44m', str(remote)], check=True)
+    git = ['git', '-C', str(remote), '-c', 'user.name=test', '-c', 'user.email=test@localhost']
+    subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'source'], check=True)
     desired = subprocess.check_output(['git', '-C', str(remote), 'rev-parse', 'HEAD'], text=True).strip()
+    notebook = remote/'notebooks'/'train_colab.ipynb'
+    notebook.parent.mkdir()
+    notebook.write_text(json.dumps({'cells': [{}, {}, {'source': [f"COMMIT = '{desired}'\n"]}]}), encoding='utf-8')
+    subprocess.run([*git, 'add', 'notebooks/train_colab.ipynb'], check=True)
+    subprocess.run([*git, 'commit', '-q', '-m', 'publish notebook pin'], check=True)
     import pathlib
-    namespace = dict(pathlib=pathlib, os=os, subprocess=subprocess, tempfile=tempfile)
+    namespace = dict(pathlib=pathlib, os=os, subprocess=subprocess, tempfile=tempfile, re=re)
     source = source.replace("'https://github.com/Unjuno/model-as-a-paper.git'", repr(str(remote)))
     source = source.replace("'/content'", repr(str(tmp_path))).replace(commit, desired)
     current = Path.cwd()
