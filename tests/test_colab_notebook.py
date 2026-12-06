@@ -28,7 +28,7 @@ def test_colab_checkout_cell_can_be_rerun_from_repository_directory(tmp_path):
     subprocess.run([*git, 'add', 'notebooks/train_colab.ipynb'], check=True)
     subprocess.run([*git, 'commit', '-q', '-m', 'publish notebook pin'], check=True)
     import pathlib
-    namespace = dict(pathlib=pathlib, os=os, subprocess=subprocess, tempfile=tempfile, re=re)
+    namespace = dict(pathlib=pathlib, json=json, os=os, subprocess=subprocess, tempfile=tempfile, re=re)
     source = source.replace("'https://github.com/Unjuno/model-as-a-paper.git'", repr(str(remote)))
     source = source.replace("'/content'", repr(str(tmp_path))).replace(commit, desired)
     current = Path.cwd()
