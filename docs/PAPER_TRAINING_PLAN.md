@@ -1,0 +1,197 @@
+# MAP-44M 論文本文の学習計画と比較基準
+
+目標は、論文の書き出しに続けて、主題が一貫した本文・段落・節を生成すること。MAP-44Mの44,577,280パラメータを維持し、学習信号は論文本文の次トークン予測とする。
+
+## どこまで学習できたか
+
+既存のColab実験は `secemp9/arxiv-complete` の `sample` から選んだ216本を使った。trainは196本で1回分の予測対象は7,898,907トークン。10万トークンの保存点を復元し、Tesla T4で1,000万トークンまで実際に更新した。ログは2,442更新で累積数と連続し、全学習損失と勾配ノルムは有限。最初と最後の各100更新の平均学習損失は7.5711と2.6814だった。更新時の速度の中央値は5,474トークン/秒、PyTorchで計測したピークGPUメモリは1,213.3 MiB。Drive転送を含む運転全体の速度は今後の実測対象とする。
+
+両チェックポイントをSHA-256で確認し、同じTokenizer、文脈長512、CPU・FP32で全評価区間を再採点した。NLLは予測トークンあたりの自然対数損失、BPBは本文1バイトあたりのビット数。
+
+| 評価集合 | 論文 | 区間 | 予測トークン | NLL 10万 → 1,000万 | BPB 10万 → 1,000万 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| validation | 8 | 464 | 235,989 | 8.0622 → 3.0268 | 5.0277 → 1.8876 |
+| test | 12 | 913 | 464,036 | 7.6403 → 3.0430 | 4.4208 → 1.7607 |
+
+全20本で個別NLLも下がった。学習中に244回記録したvalidation値は、並び順で最初の1本の先頭16区間に限られる。上表は全8本を評価した結果である。
+
+要旨、統計物理の導入、グラフに関する手法、考察の4つの書き出しで、質問用区切りを付けずに最大192トークンずつ生成した。10万時点のgreedy生成は4件とも同一トークンを192回反復。1,000万時点では英語・数式・引用コマンドが現れたが、4件とも語句が循環した。導入では節を予告する同じ英語の句が続いた。生成4-gramのうち同じ列の2回目以降が占める割合は最終greedyで63.0–88.4%、温度0.8・seed 17で4.2–9.5%。温度を変えても数式の整合性、出典、段落の論旨には問題が残る。学習量だけが原因かはこの比較からは判定できない。
+
+保存トークンから復元した216本の本文・SHA-256・ライセンスを固定版の配布ファイルに照合した。全216本にLaTeXの文書クラスと節があった。論文ID、group、本文SHA-256のsplit間重複は0件。splitをまたぐ全4,016組の英数字5-gram Jaccardの最大は0.02761だった。Tokenizer作成に記録された入力IDはすべてtrainに属する。arXivの原論文の版番号は216本とも不明である。
+
+## 全体を起点にした本学習
+
+1. **全件台帳と研究利用の根拠を固定する。** 配布版 `cee894837962fede5612cccf2a4c7cacf49b4c3a` の全50シャードは圧縮70,271,591,224バイト。全2,856,227行のID・本文ハッシュ・ライセンス・組立方式・分野を走査した。canonical ID（末尾の `vN` を除去）ごとに異なる本文SHA-256が複数ある版曖昧IDは0件。完全重複による余剰12,223行をまとめ、2,844,004本文をtrain 2,559,808、validation 141,959、test 142,237に分割した。全216本の旧所属を保持した。ただし出典に正確な原論文version情報がないため、版の時系列や最新版の選別は保証しない。配布元による全本文の計測はUTF-8で247,014,274,151バイト。ローカルで本文とハッシュを独立に再走査する。索引への掲載は利用許諾の確認と別の操作である。[固定データカード](https://huggingface.co/datasets/secemp9/arxiv-complete/blob/cee894837962fede5612cccf2a4c7cacf49b4c3a/README.md)
+2. **本文を検査してトークン化する。** シャードごとに台帳のIDとUTF-8本文SHA-256を照合する。原文の数式、改行、マクロを保つ。空本文、撤回票だけの行、PDFラッパー、複数原稿が連結された行を区別し、実際の本文・LaTeX構造と除外理由を記録する。候補全体で近重複候補を抽出し、split間で同一原稿を含むグループは隔離する。既存Tokenizerを凍結し、採用したtrainの実トークン数、シャード別バイト数、除外件数を確定する。正確な原論文versionが得られない行を版間の訂正評価に使わない。
+3. **全trainを読み切れる入力経路を作る。** 訓練用の本文は `paper_text.text` に限定する。各シャードの確定出力、全体manifest、Tokenizer、splitのハッシュをDriveに保存し、Colabの一時ディスクに必要なブロックを置く。サンプル用CLIの前方数シャード・JSONL 256 MiB上限を拡大するだけでは実現できない。全trainの各区間を重複なく巡回し、バッチ末で分割した区間の残りと次の読取位置を保存する。受入試験は小規模データの通し運転と途中再開で、対象トークンの欠落・二重処理がともに0件となること。
+4. **既存pilotと分離した本学習を始める。** 1,000万トークン時の旧checkpointは比較資料として保管し、216本pilotの重みは本学習へ引き継がない。旧pilotのsplit・本文と全件コーパスの関係が全て証明されていないため、本学習は44,577,280パラメータの初期状態から始める。GPUスモーク試験はpilot上の別runとし、その重みを本学習に流用しない。本学習のDrive run IDはコーパスmanifest・全学習設定・初期化方式から作り、異なる科学的条件のcheckpointを誤ってresumeしない。同じrunの再接続ではoptimizer・scheduler・RNG・sampler・token countersを一緒に復元する。Drive snapshotは全ファイルとSHA-256を確認してからcommit pointerを切り替え、初期・最新・直前の確定点だけを残す。古いsnapshotの削除はpointer切替後に限る。
+5. **全trainを一巡し、品質を比較する。** 学習上限は採用済みtrainの実ターゲット数一巡とする。実際のGPU、実効tokens/s、VRAM、Drive転送時間から残時間を更新する。1% warmup・末尾10% cooldownは現在のNotebookの初期条件であり、全コーパスでは未検証として設定・token scheduleをcheckpointに記録する。500M tokenごとに固定した節の続きをgreedy・seed固定の温度付き生成で確認し、反復率、空出力、文章の一貫性、LaTeX環境、引用・数式の不自然さを記録する。非有限lossや明白な反復崩壊なら直前の健全なcheckpointで止める。全trainを一巡した後、初期checkpointと本学習checkpointを同一条件で全validationのNLL/BPBおよび節別生成に比較し、testは最後に一度だけ評価して選択には使わない。旧216本pilotのtest結果は、今回のtestとは別の既知結果として扱う。
+6. **容量と完了条件を分けて管理する。** セッションごとに利用可能なGPUで実測し、所要時間は残りの予測対象トークン数÷実効速度で更新する。チェックポイント転送・検証・再接続を含む時間とColab利用量を記録する。5億は中間評価点。全採用trainの1巡は全論文・全対象区間の消化記録で判定し、論文生成の達成度は上記の評価で別に報告する。
+
+### 全候補の本文構造クロス監査
+
+固定版本文統計と日本法候補台帳を全件照合し、候補2,844,004本のIDが本文統計にすべて存在し、train 2,559,808・validation 141,959・test 142,237の分割件数が一致することを確認した。原文を含まない監査結果は `artifacts/paper-text/body-census/candidate_structure_audit.json` にある。
+
+構造フラグは互いに重ならない優先順で、単一のbegin/end対2,657,045本、追加endマーカー55,182本、追加beginマーカー49,028本、両方複数16,280本、マーカー欠落26,831本、fallback組立32,786本、短文またはNUL 6,852本だった。これらは記述的な区分で、採否判定ではない。データカードによればfallbackはTeXファイルをパス順に連結した行である一方、markerの単純判定ではコード例等を区別できず、documentclassやbegin markerのない行にもplain TeXの完全な文書が含まれる。[固定データカード](https://huggingface.co/datasets/secemp9/arxiv-complete/blob/cee894837962fede5612cccf2a4c7cacf49b4c3a/README.md)
+
+この監査を受け、`body_quality` v2は複数マーカーを一律除外せず、最初のbeginから最後のendまでの内容で判定する。マーカーのない文書もdocumentclass/documentstyle、plain TeX終端、および節・題名等の構造が揃えば候補に含める。短文/NUL、fallback連結、片側マーカー、構造根拠がない行は別のレビュー区分に残す。**現在動いている全件tokenizeプロセスはv1コードを読み込んで開始したため、その出力だけでは最終コーパスにできない。** 完了後にv2基準で除外候補を再判定し、採用した本文を追加した統合・分割・近重複監査を行うまで、最終コーパス量を確定しない。
+
+## 全50シャードで測ったデータ量
+
+全50シャードから各4本を抽出した権利審査前のtrain全体調査では、200本の実測が8,085,890予測トークン、全2,559,808本への層別推定が100,170,191,270トークン（標準誤差6,841,184,462）だった。
+
+全件候補台帳から旧216本を除き、同じ50シャードの各trainから4本、validationとtestから各1本を固定抽出した。本学習と同じ本文検査と節の確認を通った270本はtrain 184本・7,914,256予測トークン、validation 41本・1,490,875、test 45本・1,862,283。全50シャードが含まれる。異なるsplitの17,669組で英数字5-gram Jaccardの最大は0.08425、0.8以上は0組。旧コーパスとのsplit横断21,388組でも0.8以上は0組だった。固定Tokenizerでパックしたブロック、索引、監査、manifestの合計は23,181,532バイト。この標本は本文処理の動作確認用で、30条の4候補を法的に確定したものではない。
+
+以前のCC等の限定候補だけに対する層別推定は26,315,713,532予測トークン（標準誤差2,080,707,972）だった。現在は全件を候補とするため、この値を全体量として使わない。権利根拠を問わず本文量を推定した100,170,191,270トークン（標準誤差6,841,184,462）も本文品質・重複除外後の確定値ではない。全件の本文・近重複審査後に採用トークン数を記録する。
+
+### 全50シャードを代表する少量データでの実測
+
+旧1,000万トークンの親モデルを保持し、新しいoptimizerとsamplerで81,920トークン（20更新）を学習した。Colab CLIで割り当てられたTesla T4は14.56 GiB、CUDA 13.0、PyTorch 2.14.1+cu130。FP16、文脈長512、microbatch 4、更新あたり4,096トークンで、全更新の損失と勾配は有限、重みが変化した。最初と最後の学習損失は3.04704と2.95947。更新時の中央値は25,209トークン/秒、PyTorchのピークは1,936.2 MiB。初期化・確認・ローカル保存を含む実行は29.15秒。私有Driveへの転送時間はこの値の外で測る。
+
+同じ41論文・2,935区間・1,490,875予測トークンを、親と20更新後の両方についてT4のFP32、文脈長512、評価microbatch 8で全件再採点した。validation NLLは2.90242から2.89318、BPBは1.95591から1.94968へ低下し、全41論文でNLLが改善した。固定4プロンプトのgreedy生成は20更新後も4-gram反復率57.7–86.2%。温度0.8・seed 17では7.4–12.7%だった。新しいtestの本文をモデル選択用に採点していない。重みと生成本文は私有Driveが永続保存先となる。
+
+確定した20更新時点の22ファイル・535,653,278バイトを実際に私有Driveから読み戻し、空の作業ディレクトリでSHA-256、設定、データ、ログを照合した。新しい学習プロセスで81,920トークンから5回更新し、累積102,400トークンに到達。復元直後との重みの差、有限な損失と勾配を確認した。再開分の更新時中央値24,899トークン/秒、ピーク1,937.3 MiB。25更新時点の全validationはNLL 2.88879、BPB 1.94672。greedyの4-gram反復率は57.7–86.2%で、温度0.8の手法プロンプトでは36.5%に上がった。損失と文章の反復は異なる方向に変化し得る。
+
+25更新の保存点も私有Driveから全22ファイル・535,655,189バイトを読み戻した。別のローカルディレクトリに復元した結果、累積102,400トークン、25更新、学習設定、コーパス、ログが一致した。確定した重みと学習状態のSHA-256は `d7bfcec1ebe8ec556f3d482be44b2f758a755a5ad08edf19158c9804a44e588e`。この検証後にT4セッションを解放した。
+
+同じ書き出しに続く著者本文との比較も行った。固定validationの41本を本文ハッシュに基づく順で調べ、要旨3件、導入3件、方法1件、考察3件の計10箇所を7論文から選んだ。各箇所は節見出しと本文の先頭をモデルに与え、続く192トークンを著者本文と対にした。モデルや生成結果は抽出に使っていない。手法の見出し名に合い、長さも足りる箇所は1件だった。CPU・FP32で計40本の続きを生成し、すべて192トークンに到達した。
+
+| 同じ10箇所における4-gram反復率の中央値 | 著者本文 | 親モデル | 25更新後 |
+| --- | ---: | ---: | ---: |
+| greedy | 3.44% | 80.16% | 81.48% |
+| 温度0.8・seed 17 | 3.44% | 10.58% | 6.08% |
+
+25更新後のgreedyは10箇所すべてで著者本文より反復が多かった。温度0.8では10箇所中6箇所で著者本文を上回った。数値はこの固定標本での語句の反復を表す。論旨・数式・出典の妥当性は別に評価する。書き出しと生成本文を含む個票は研究者の私有Driveに保存した。
+
+同じ親重み、入力順、FP16、4,096トークン/更新を使い、各条件2更新のwarmup後に10更新を測った。microbatch 4（累積2回）は22,181トークン/秒・1,936 MiB、microbatch 8（累積1回）は25,402トークン/秒・2,869 MiB。平均損失はそれぞれ3.066188と3.066198。microbatch 8はこのT4・固定有効バッチ・文脈長512で約14.5%速く、NotebookのT4既定に採用した。これは実測した実行性能の改善であり、未測定GPUに対する最適性を示さない。
+
+設定ファイルの32,768トークン/更新でも2更新のwarmup後に各8更新を計測した。microbatch 8/16/32は順に29,785/31,177/31,693トークン/秒、ピーク3,070/5,319/9,798 MiB。同じトークン数を処理したときのAdam更新回数が4,096トークン設定の8分の1になるため、品質の比較は別途必要。NotebookのT4既定値は4,096トークン・microbatch 8とした。
+
+約263億トークンは、後述する限定候補のパイロット推定であり、全件候補に対する見積もりではない。25,209トークン/秒を当てはめると約290 GPU時間（約12.1日連続計算）、32,768トークン/更新の短い比較で得た31,693トークン/秒なら約231 GPU時間（約9.6日）となる。後者は更新頻度が8分の1になる別の学習条件で、同等の品質は未検証である。
+
+旧45.6日値は層別推定100,170,191,270 tokenをT4・25,402 tokens/sで単純に割った値で、実測完了時間ではない。続くv1 tokenizationの86.62B train target・T4約39.5日/L4約16.0日は、近重複・本文再審査前のpack概算だったため、**本番の確定量や所要時間として扱わない**。
+
+### 全件コーパス確定値（2026-12-05）
+
+全50 shardの固定revision `cee894837962fede5612cccf2a4c7cacf49b4c3a`をv2本文レビュー・類似度審査後にpackし、独立SHA-256検証を完了した。対象は `paper_text/` 内のpaper本文のみ（全2,856,227配布行を調査、完全重複12,223行を統合、2,844,004候補ID）。固定tokenizer hashは `302a77d4e808f1a5f5bf98730dcb7a0f4886649bdfa7af05d0f8632082c358ee`。最終splitはtrain 2,465,865本・91,289,511,599予測target、validation 136,767本・5,085,728,374 target、test 136,952本・5,054,463,262 target。保存済み全token IDは101,432,442,819（uint16、202,864,885,638 bytes）。trainを一巡する計画量は**91.29B target tokens**である。固定データ全体のmanifest/files SHA-256は `e4874dcff84ce1bd6830cf93561ac6970c9f61060c48a21db1a6ec1d4b0fd697`。
+
+全50 shard・2,739,584採用paperの境界補正で126,578本・5,635,822,935 tokenを復旧した。類似度候補726,035組を照合、本文fingerprint一致/高類似等80,441組を記録し、8,451本を隔離（split内近重複3,598、split間1,641、共通類似度帯の人手確認対象3,212）。train/validation/testのpaper group漏洩は0、採用本文の完全重複は0。source auditでcanonical IDの異なる本文hashを持つIDは0だが、原資料に版の時系列がないため最新版選定は未保証。出力はbody-screen-v2に従い、論文以外の原資料/PDFは入力に含めない。
+
+権利台帳の候補区分は明示ライセンス657,912本、日本法30条の4候補2,081,672本。後者は適用確定ではなく、取得場所・目的・市場影響等の個別法的判断を代替しない。ライセンス表示の細目と注意点は上表を参照。重み・原文・生成例は私有Driveに留める。
+
+この確定train量を短期pilotの本番shape速度で単純換算すると、L4/BF16 69,672 tokens/sで約365 GPU時間（15.2日）、T4/FP16 31,595 tokens/sで約800 GPU時間（33.3日）。実際のColab使用可能残高は直近193.39 CUで、直近測定のL4 2.73 CU/hまたはT4 1.32 CU/hを当てはめても約70.8時間/146.5時間分である。一巡分に足りず、全量runの期限・完了を約束できない。これらは270-paper・短時間測定による計画値で、長期持続速度、Drive I/O、セッション間隔、評価時間、割当を含まない。追加CUは購入していない。まずDriveを正しくmountし、全件 corpusのDrive保存・復元試験に合格してからGPUを割り当てる。限られた枠では初期checkpointから再開可能に学習し、各区間でloss・validation・節別生成の崩壊を確認し、残りCU・validation推移・実測tokens/sに基づいて次区間を決める。枠が尽きた場合は到達token数と未達の一巡を報告し、学習完了とは扱わない。
+
+## 非商用研究における採用根拠
+
+研究中の重み・生成例・原文は非公開とし、公開PRに載せるものはコード・集計・手順とする。利用根拠は出典と適用範囲に結び付け、原資料やPDFは学習入力に使わない。
+
+全件の本文SHA-256で照合すると、CC表示だけでは採用を決められない8,642行が、利用根拠のある別レコード22本文と完全一致した。根拠を持つ出典を記録し、同じ本文は1回だけ候補索引に載せた。内容の採否には各本文の構造検査も適用する。
+
+| 配布元の表示 | 全行数 | 現時点の処理 |
+| --- | ---: | --- |
+| CC BY 4.0 / 3.0 | 510,667 / 5,944 | 原出典と表示・帰属情報を引き継ぐ |
+| CC0 1.0 | 18,685 | 公共領域への提供表示と出所を記録 |
+| CC BY-SA 4.0 | 26,857 | 帰属・継承条件を記録 |
+| CC BY-NC-SA 4.0 / 3.0 | 56,156 / 4,401 | 非商用研究・帰属・継承条件を記録 |
+| CC BY-NC-ND 4.0 | 72,368 | 非商用で私的に扱い、翻案物を共有しない条件を記録 |
+| 旧公共領域表示 | 1,923 | 対象の権利・法域を確認する候補 |
+| arXiv非独占配布許諾 | 1,734,444 | arXivへの配布許諾を記録し、第三者による研究利用の根拠を別に確認 |
+| 記載なし | 424,782 | 権利者の個別許諾、他の公開版・適用法上の根拠を論文別に確認 |
+
+現行の日本法候補台帳は、重複整理後2,844,004本（train 2,559,808、validation 141,959、test 142,237）。内訳は明示ライセンス等695,078行、30条の4候補2,161,149行である。旧公共領域表示1,923行もこの候補区分に含む。30条の4候補として台帳に入れたことは、各論文の適用を法的に確定したという意味ではない。以前の限定条件で得たCC等の候補692,178本（train 623,266、validation 34,504、test 34,408）は比較値として保持する。ライセンス条件と出典情報はレコード単位で残し、学習後の重み・生成例は私有Driveに限る。[CCのAIに関するFAQ](https://creativecommons.org/faq/#artificial-intelligence-and-cc-licenses)・[CC BY-NC-ND 4.0 原文](https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode.en)・[arXivの許諾原文](https://arxiv.org/licenses/nonexclusive-distrib/1.0/license.html)・[文化庁の整理](https://www.bunka.go.jp/seisaku/chosakuken/aiandcopyright.html)
+
+### 日本法の例外候補と未確定事項
+
+文化庁の現行説明は、AI開発のための情報解析に著作物を収集・複製して学習する行為を、著作権法30条の4の対象例としている。一方、特定作品の創作的表現を出力させる意図がある場合、享受目的が併存する場合、また情報解析用データベースの市場を不当に害する場合などは同条の対象外となり得る。最終判断は法域・利用目的・対象著作物・具体的な利用態様に依存する。[文化庁「AIと著作権」](https://www.bunka.go.jp/seisaku/chosakuken/aiandcopyright.html)・[文化庁 FAQ](https://www.bunka.go.jp/seisaku/bunka_gyosei/kibankyoka/faq/index.html)・[著作権法30条の4に関する文化庁資料](https://www.bunka.go.jp/seisaku/chosakuken/pdf/94097701_02.pdf)
+
+ユーザーは今回の非商用・非公開研究について日本法を前提にする意向を示した。このため、全2,856,227行を引き続き監査候補に含め、CC表示や明示許諾の有無だけで母集団から機械的に落とさない。著作権法30条の4は一般的なAI学習の根拠候補だが、全件一律の許諾を意味しない。本計画の目的は特定論文・著者の表現を再現することではなく、広範な論文本文から論文ジャンルの続きを生成する能力を調べることである。一方、実際の取得・処理場所、情報解析目的と享受目的の併存、出力の記憶・類似性、権利者の市場への不当な影響、オプトアウトは個別に確認する。これらを確認するまでは、非CCの行は「日本法30条の4候補」として明示ライセンス・個別許諾とは別に管理し、確定済みの権利根拠と誤記しない。学習開始時に採用根拠と条件を固定し、出力の類似性を監査する。
+
+## 再現コマンド
+
+Python 3.11、PyTorch 2.10.0+cpu、DuckDB 2.0.1で監査した。GPUは既存モデルの再採点・母集団の調査には不要。実ファイルへのパスは各環境で指定する。
+
+```bash
+python -m pip install -e '.[hub,inventory,test]'
+REV=cee894837962fede5612cccf2a4c7cacf49b4c3a
+python -m scripts.inventory_paper_text --revision "$REV" --output artifacts/paper-text
+python -m scripts.plan_paper_corpus --inventory "artifacts/paper-text/$REV/inventory.json" --previous-corpus "$CORPUS" --output artifacts/full-split
+python -m scripts.research_paper_rights --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --output artifacts/research-scope-japan --exception-profile configs/research_scope/japan_30_4_candidate.json
+python -m scripts.census_paper_bodies --inventory "artifacts/paper-text/$REV/inventory.json" --scratch "$SCRATCH" --output artifacts/body-census
+python -m scripts.audit_candidate_body_structure --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope-japan/research_scope.json --body-census artifacts/body-census/body_census.json --output artifacts/body-census/candidate_structure_audit.json
+python -m scripts.measure_paper_budget --inventory "artifacts/paper-text/$REV/inventory.json" --plan artifacts/full-split/paper_split.json --tokenizer "$CORPUS/tokenizer.json" --output artifacts/token-survey
+python -m scripts.prepare_research_pilot --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope-japan/research_scope.json --previous-corpus "$CORPUS" --work artifacts/pilot-extraction --output artifacts/research-pilot
+python -m scripts.audit_research_pilot --corpus artifacts/research-pilot --previous-corpus "$CORPUS" --output artifacts/pilot-audit.json
+python -m scripts.estimate_research_pass --pilot artifacts/research-pilot --scope artifacts/research-scope-japan/research_scope.json --output artifacts/research-pass-estimate.json
+python -m scripts.tokenize_research_shards --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope-japan/research_scope.json --tokenizer "$CORPUS/tokenizer.json" --scratch "$SCRATCH" --work artifacts/token-partitions --wait-for-sources
+python -m scripts.finalize_research_corpus --work artifacts/token-partitions --previous-corpus "$CORPUS" --output artifacts/research-paper-blocks
+python -m scripts.audit_paper_run --corpus "$CORPUS" --source-parquet "$SAMPLE_PARQUET" --run "$FINAL" --output artifacts/data_and_loss.json
+python -m scripts.evaluate_paper_continuations --earlier "$EARLIER" --later "$FINAL" --corpus "$CORPUS" --device cpu --threads 8 --include-test --output artifacts/checkpoint_comparison.json
+python -m scripts.compare_validation_passages --earlier "$PARENT_RUN" --earlier-training-corpus "$CORPUS" --later "$QUALIFICATION_RUN" --corpus "$QUALIFICATION_CORPUS" --device cpu --output "$PRIVATE_DRIVE/paired-validation-passages.json"
+```
+
+途中まで作成した`body-screen-v1`のpartitionをそのまま再利用する場合は、finalize前に保留行だけ現行ゲートで再審査する。新規に現行ゲートでtokenizeしたpartitionには実行しない。
+
+Colab Notebookは50 shard分のDrive token-partitionを保持して再開できるようにし、最終corpusをcommitして`release_audit`が成功した後だけ中間partitionを削除する。corpus確定や監査に失敗した場合はpartitionを残して再実行可能とする。削除に失敗しても監査済みcorpusは有効なまま利用でき、Drive容量を余分に使った旨を表示する。
+
+```bash
+python -m scripts.review_research_partitions --inventory "artifacts/paper-text/$REV/inventory.json" --scope artifacts/research-scope-japan/research_scope.json --tokenizer "$CORPUS/tokenizer.json" --scratch "$SCRATCH" --work artifacts/token-partitions
+```
+
+旧runのSHA-256は10万時点が `66cfda5ef0feb10ef3e533136d57b57fb8c2c718609a9285767249c2a69f95b0`、1,000万時点が `38ab3a2af87179daf1d6572a4c125319c34ea1bb408cb6aa5842ab8e5adda879`。凍結した全体の候補索引は `f7d100af819d2b47aba41ededb214302a5e85c28eff60b47d15638d81dda2d5c`。本文・重み・生の生成結果は個人のDriveに保管する。
+
+### 更新: T4上のcompile + fused optimizer速度計測
+
+Notebookのsource pin `7c87b0c73fae0f047b6924105ea7b5134d6c2dc6`でT4、FP16、4,096 targets/updateのeager/compileを同一ABBA条件で測定した。GPU fused AdamWを両条件に適用し、compileは42,794 tokens/s、eagerは29,273 tokens/sだった。約46.2%の短期速度差により、重複隔離前の91.69B train target上限を単純換算した理想step時間は24.8日まで下がる。これは全コーパスの持続速度ではなく、checkpoint/validation/Drive転送を含まず、全件pack監査とCU残高も未確定なので全量runの完了保証ではない。設定詳細とABBA各runは[OPTIMIZATION.md](OPTIMIZATION.md)に記録した。実測の差分をNotebook既定に反映したが、全コーパスでのloss/継続生成品質はまだ未検証である。
+
+2026-12-05に本番予定のsequence length 1,024→2,048、32,768 tokens/updateでL4/BF16とT4/FP16を再測定した。microbatch 8/16の速度はほぼ同じで、16はVRAMを大きく増やし、T4では長文脈でOOMになったためNotebookは8を採用する。有効batchはgradient accumulationで保ち、短いpilot向けの512/4,096条件を本学習に使わない。v1の重複隔離前上限へこの速度を単純適用した理想step時間はL4約15.2日、T4約33.6日。短時間のColab表示はL4で2.73 units/hour・残高193.61 units、T4で1.32 units/hour・残高193.58 unitsで、測定終了後残高は193.47 unitsだった。この残高で一巡を賄える保証はない。追加compute unitの購入はしていない。各測定と制限は[本番shape測定](OPTIMIZATION.md)に記録した。これらは270-paper train-only pilotの速度測定であり、全コーパスの学習品質・Drive込みの速度・完了時間を示すものではない。
+
+## 2026-12-05: 全コーパス転送・Colab監査の実行記録
+
+固定した配布元revision `cee894837962fede5612cccf2a4c7cacf49b4c3a` から作成した本文専用コーパスをT4 runtimeへ転送した。監査対象は2,739,584論文、101,432,442,819予測token、12,152 token block（合計202,864,885,638 byte）。分割はtrain 2,465,865論文、validation 136,767、test 136,952。入力prefixは`paper_text/`のみで、PDF・原資料は含めていない。研究根拠台帳は明示ライセンス657,912本と日本法30条の4の適用候補2,081,672本を区別する。後者の件数は個別論文への法的適用を確定しない。
+
+T4上のfull-corpus verifierは、本文prefix・split件数・論文グループ漏洩0・完全重複0・近重複候補比較726,035組と一致数80,441組を検査し、12,152 blockのサイズとSHA-256、総token byte数のassertionを実行した。処理後のJSON報告生成が存在しない`manifest['revision']`を参照して`KeyError`となり、Colab supervisorの正式な`full_transfer_acceptance.json`は作られなかった。保存済みexecution logでは例外が最終report式にあり、最後のblock loopと総byte数assertion後に起きたことを確認した。従って監査記録の状態は**PASS_WITH_REPORT_SERIALIZATION_ERROR**であり、Colabが正式なPASS markerを書いたとは扱わない。203GBの全hash loopは再実行していない。
+
+Google Drive APIコネクタから、以前の別runで保存済みの1,000万token pilot checkpoint（SHA-256 `38ab3a2af87179daf1d6572a4c125319c34ea1bb408cb6aa5842ab8e5adda879`）とmetadataを読み出せることは確認済み。このpilotは全コーパスrunの初期重み・学習結果ではない。今回のColab T4では`drive.mount('/content/drive')`の認証承認後もcredential propagationがHTTP 400となり、読み取り専用probeで`/content/drive/MyDrive`が存在しないことを確認した。アカウント選択画面でCLIのGoogleアカウントを明示選択した1回のsetup retryも同じ結果だった。Colab CLI 0.8.0のmount経路ではDrive FUSE保存・復元を検証できていないため、今回の全コーパスについてDrive checkpointは未作成である。これ以上の同一mount再試行はしていない。
+
+本学習は開始していない。直近のT4残高は177.23 CU、使用率1.32 CU/h。事前の短期pilot計測31,595 train target/sを91,289,511,599 train target一巡に単純適用すると約800時間で、現在残高だけでは一巡できない。これは実測の全コーパスrun時間ではなく、Drive I/O・validation・切断の余裕を含まない下限的な速度外挿である。Driveのマウントまたは同等の安全な保存経路と必要compute枠を確保し、実コーパス再開checkpointの往復試験を通すまで学習を開始しない。実学習loss、全validation/test、続き生成、学習後の保存・再開は未測定である。
+
+### 2026-12-05: GPU Control runの照合
+
+別のGPU Control実験台帳で、同じリポジトリの固定commit `d32ae5ba1df27f2c93915b68e78ce67a60254c64` を使ったModal `map_training` runが4件見つかった。このcommitは本PRの現在のhead `4771b844d486d70089aa3e3b29a6cf2876ae5627` と異なる。台帳上は2件がGPU使用ありで92/94 step終了し、2件は失敗（124 step時のruntime limit、provider failure）。成功runの各checkpoint metadataは535,142,151 byteだが、cleanup stateは`unknown`。この照合でloss、コーパスmanifest、checkpoint読戻し、評価artifactは確認できず、当該source commitのmanifestも現在取得できなかった。登録sourceのpreviewは有効な料金見積りなし・`executable=false`を返した。したがってこれらは全コーパス学習や品質評価の証拠として扱わず、再開checkpointにも採用しない。
+
+### 2026-12-05: CPU suiteとDrive API probe
+
+作業branch head `8b89c5d1cc46704d818f3ef78893113bb447ad08` でCPU suiteを実行し、131 passed・1 skipped（`huggingface_hub`未導入による`tests/test_research_partitions.py`の任意依存skip）、43.92秒だった。Python 3.11 / PyTorch 2.10.0+cpuを使用し、不足していたDuckDB 2.0.1とPyArrow 25.0.1は一時依存ディレクトリに入れた。tracked sourceと`uv.lock`は変更していない。
+
+Drive FUSEを使わないColab native auth + Drive APIの実行可否を調べるため、CPU専用の[診断Notebook](../notebooks/drive_api_probe.ipynb)を追加した。Notebook JSONとPython cellのsyntaxはローカルで検査したが、Colab runtimeでの認証、1 MiB upload/downloadのSHA-256往復、Drive容量は未実行。直近のsession一覧にruntimeはなく、診断結果も受け取っていない。成功しても示すのは小ファイルのDrive API read/writeだけで、203 GBコーパスの格納・ランダム読み込み性能やcheckpointの中断復旧は別途検証が必要。本学習、全validation/test、section continuation評価は未実行であり、学習済みモデルとは扱わない。
+
+### 2026-12-05 23:25 JST: ADC認証とColab/Driveの現状
+
+過去にユーザーが完了したGoogle ADC認証を使い、WSLから`colab --auth=adc sessions`を実行した。Googleログインの再入力なしで応答し、active sessionは0件だった。同じ認証方式の`colab --auth=adc usage`は残高177.12 compute units、使用率0.00/hour、active assignments 0を返した。既定のColab CLI認証は暗号化keyringのパスワード入力を要求するため中断し、パスワードを取得・記録していない。GPU Control経由は別系統で、Sites側`GOOGLE_COLAB_OAUTH_NOT_CONFIGURED`により未接続のまま。
+
+Google Driveコネクタでは`MAP44M/full-corpus-run-20261205`が空と確認した。`paper-text-cee89483`にはmanifestと約16.8 MBの転送probeしかなく、203 GBの全token blockや本番checkpointはDriveに存在しない。Google Driveアカウント接続済みという事実だけでは、Colabランタイム内のDrive API資格情報を検証できない。
+
+したがってGPUは起動していない。推定一巡時間（L4約365 GPU時間、T4約800 GPU時間）に比べ、現在の残高を過去の短時間使用率で換算した上限はL4約65時間、T4約134時間で、一巡には足りない。枠の外挿だけで実行時間を保証しない。GPUを使う前にColab CPU上で[Drive API診断Notebook](../notebooks/drive_api_probe.ipynb)を実行し、表示されるアカウントをセル内で確認して、1 MiBファイルのupload/download/SHA-256照合と削除が成功する必要がある。これが成功しても大容量データ転送、random-read性能、checkpoint復元の別試験が残る。ユーザーがColab UIでこのNotebookを一度実行するまで、そのruntime固有の認証処理は完了扱いにしない。
+
+Colab CLIのCPU-only `run`で同じ認証関数を試したが、`google.colab.auth.authenticate_user()`が対話UIを待ち、180秒間kernel出力がなくTimeoutErrorとなった。CLIは作成したCPU sessionを自動停止した。Drive API処理へ到達する前の停止であり、Google Driveへの書込みはない。このCLI実行経路で対話認証を代替できないことを確認したため、同じ経路は再試行しない。
+
+2026-12-06 00:49 JSTに、固定したローカル全件コピーを独立再検証した。`python .codex/verify_full_corpus.py`は exit code 0 と `status=PASS` を返し、12,152/12,152 blockの期待サイズ・SHA-256、総101,432,442,819 tokenと202,864,885,638 byte、manifest/tokenizer/records hash、50件の `paper_text/` source shard、2,739,584件すべてkind=`paper`、split group漏洩0、完全重複0を確認した。近重複候補726,035組を照合し80,441組を一致として処理済み。固定revisionは`cee894837962fede5612cccf2a4c7cacf49b4c3a`、corpus SHA-256は`e4874dcff84ce1bd6830cf93561ac6970c9f61060c48a21db1a6ec1d4b0fd697`。これはCPU上のローカル全件検証であり、前述のColab remote supervisor markerが失敗した事実は別に残す。また、データ監査PASSはDrive転送、checkpoint再開、本学習、学習後評価を意味しない。
+
+### 2026-12-06: Colab内Drive API診断
+
+更新済みのCPU専用診断NotebookをColab UIで実行した。ランタイムはCPUで、GPUは割り当てていない。Colab内のDrive API認証を確認し、1,048,602 byteの一時ファイルを新規作成、全byteとSHA-256を読戻し照合してから削除した。診断結果JSONはDriveへ保存され、Driveコネクタで読戻しを確認した。報告された上限は5,497,558,138,880 byte、使用量7,814,745,633 byte、空き5,489,743,393,247 byteで、202,864,885,638 byteのtoken block全量は容量上収まる。これはDrive APIの小ファイル往復と申告容量のみを確認する。203 GB corpus転送、実データの復元速度、resumable uploadの大容量挙動、原子的checkpoint切替・排他lock・中断復旧はまだ検証していない。
+
+本番Notebookの既存経路に合わせて同じColab CPU runtimeで`drive.mount()`を試そうとしたところ、Colab UIがNotebookにDrive内ファイルの変更権限を与える確認を表示した。その許可確認で停止し、まだ承認していない。したがってDrive FUSE mountは未検証であり、本学習Notebookを実行可能と判定しない。GPU Controlは使用せず、全件学習も開始していない。
+
+\n
+
+
+### 2026-12-06: Colabでの実行再開
+
+ユーザーの指示に従い、GPU Controlではなく実際のGoogle Colabで `notebooks/train_colab.ipynb` を開いた。Colabアカウント表示は `jnyatkysk@gmail.com`。ランタイム設定で既定選択のTesla T4を保存して接続したが、Colabは「GPUを使用するバックエンドは利用できません」と返した。CPUへ切り替える選択はせず、学習セルは開始していない。したがってGPU実測値、loss、tokens/s、VRAM、本学習は未取得。
+
+同じColab UIで `drive.mount('/content/drive')` のセルを実行したが、認証後に `ValueError: mount failed` となった。直前のDrive API 1 MiB read/write PASSとは別経路であり、このDrive FUSE失敗後も大容量のコーパス・checkpoint保存や復元は未検証。GPU Controlは使用していない。GPU allocationとFUSEのいずれも現在の実行を阻んでいるため、同条件の再試行は行っていない。
+
+2026-12-06 JST、Google Colab CLIのADC経路でT4セッションを割り当て、`torch.cuda.is_available()`、CUDA、PyTorch、native BF16、GPU名、VRAMを実カーネルで確認した（Tesla T4、CUDA 13.0、PyTorch 2.14.1+cu130、native BF16 false、VRAM 15,637,086,208 byte）。CLIのDrive mountも試みたが、Colabの対話承認後にDrive mount完了は確認できなかった。最初のT4セッションでは別のColab L4 endpoint向けOAuthページもブラウザに現れたが、CLI履歴上のmount認証URL自体は当該T4 endpointを指定していた。セッションはmount処理中にBUSYとなり、その後停止した。
+
+別のColab CLI T4セッションでは `notebooks/train_colab.ipynb` のセル01を転送し、実行履歴に実行コードと完了出力が記録された（Tesla T4、14.56 GiB、CUDA 13.0、PyTorch 2.14.1+cu130、native BF16 false）。CLI 0.8.0の実行呼び出しはその後 `RuntimeError: Connection was lost` を返したため、その場では出力を見落としていた。履歴を再確認した結果、GPU検査セルは完了している。以降、Colab CLIを公式0.8.1へ更新したが、GPUランタイムに対する更新後の接続性は未検証。セッション停止は履歴確認後の手動停止である。セル02以降のソース取得・依存導入、Drive認可とmount、forward/backward、optimizer更新、GPU smoke、データ準備、本学習は未実施。GPU Controlへの切替や、既存CPUセッションの停止はしていない。
