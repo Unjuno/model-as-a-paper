@@ -199,6 +199,23 @@ def test_training_lock_covers_full_session(tmp_path):
     assert lock(drive)['pid'] > 0
 
 
+def test_previous_writer_cannot_commit_or_unlock_after_recovery(tmp_path):
+    local, drive = tmp_path/'local', tmp_path/'drive'
+    build_run(local)
+    stale = lock(drive)
+    lock(drive, release=True)
+    current = lock(drive)
+    with pytest.raises(RuntimeError, match='ownership changed'):
+        snapshot(local, drive, owner=stale)
+    with pytest.raises(RuntimeError, match='ownership changed'):
+        lock(drive, release=True, owner=stale)
+    with pytest.raises(RuntimeError, match='training lock'):
+        snapshot(local, drive)
+    assert not (drive/'committed.json').exists()
+    snapshot(local, drive, owner=current)
+    lock(drive, release=True, owner=current)
+
+
 def test_interrupted_pointer_commit_preserves_previous_drive_checkpoint(tmp_path, monkeypatch):
     import scripts.colab_checkpoint as helper
     local = tmp_path/'local'; build_run(local); drive = tmp_path/'drive'

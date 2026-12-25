@@ -61,9 +61,10 @@ def test_colab_pins_dataset_and_generates_privately():
     assert "'cee894837962fede5612cccf2a4c7cacf49b4c3a'" in cells[3] and 'DATA_REVISION == REVISION' in cells[3]
     assert 'PARENT = None' in cells[5]
     assert "INITIALIZATION = 'from-scratch'" in cells[5]
-    assert 'json.dumps([cfg, pilot.fingerprint, INITIALIZATION]' in cells[6]
+    assert 'json.dumps([cfg, pilot.fingerprint, INITIALIZATION, SAMPLER_PROTOCOL,' in cells[6]
+    assert "'sampler': SAMPLER_PROTOCOL" in cells[-3]
     assert 'restore(BASE/' not in cells[5] and 'PARENT_SHA' not in cells[5]
-    assert 'observe_checkpoint(RUN, DRIVE_RUN)' in cells[-2]
+    assert 'observe_checkpoint(RUN, DRIVE_RUN, corpus=data)' in cells[-2]
     assert 'training_milestones(current, limit)' in cells[-2]
     assert "initialization': 'from-scratch'" in cells[-3]
     assert 'limit = one_pass if MAX_TRAIN_TOKENS is None else int(MAX_TRAIN_TOKENS)' in cells[-3]
@@ -73,15 +74,18 @@ def test_colab_pins_dataset_and_generates_privately():
     assert 'section_repeat_medians' in cells[-1] and 'value >= 0.50' in cells[-1]
     assert "'--include-test'" in cells[-1] and "'test_used_for_selection': False" in cells[-1]
     assert 'generated_text' in cells[-1] and "saved['tokens'] < limit" in cells[-1]
+    assert "'completion':" not in cells[-1]
+    assert "verify_smoke(smoke_run" in cells[7]
 
 
 def test_compile_is_enabled_only_for_measured_colab_gpu_precision_pairs():
     source = code_cells()[5]
     assert "device.name == 'NVIDIA L4'" in source
-    assert "device.name == 'Tesla T4'" in source
+    assert "if 'T4' in device.name.upper():" in code_cells()[0]
+    assert "Tesla T4" not in source
     assert "str(torch.__version__) == '2.14.1+cu130'" in source
     assert "PRECISION == 'bf16'" in source
-    assert "PRECISION == 'fp16'" in source
+    assert "PRECISION in ('bf16', 'fp16')" in source
 
 
 def test_colab_keeps_map44_scientific_context_and_optimizer_batch():
@@ -135,7 +139,9 @@ def test_persistent_corpora_are_namespaced_by_research_scope(tmp_path, monkeypat
     assert partitions.exists()
     audit_fails['value'] = False
     assert data.ensure_full(work, drive) == full
-    assert not partitions.exists()
+    # Finding a release on reconnect does not authorize disposal of another
+    # invocation's partitions. Only a freshly completed, rehashed build does.
+    assert (partitions/'generated-token-partition.bin').read_bytes() == b'generated intermediate'
 
 
 def test_observation_points_resume_at_the_next_distinct_token_target():

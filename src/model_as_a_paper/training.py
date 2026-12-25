@@ -86,7 +86,8 @@ def collect_holdouts(*corpora):
             import pyarrow.compute as pc
             table = corpus.blocks.records.table
             split = table['split']
-            held = table.filter(pc.or_kleene(pc.is_null(split), pc.not_equal(split, 'train')))
+            held = table.select(['paper_id', 'group_id', 'source_sha256']).filter(
+                pc.or_kleene(pc.is_null(split), pc.not_equal(split, 'train')))
             result['paper_ids'].update(canonical_id(value) for value in held['paper_id'].to_pylist())
             result['group_ids'].update(held['group_id'].to_pylist())
             result['source_hashes'].update(held['source_sha256'].to_pylist())
@@ -107,7 +108,7 @@ def protect_holdouts(corpus, protected):
         import pyarrow.compute as pc
         table = corpus.blocks.records.table
         split = table['split']
-        train = table.filter(pc.equal(split, 'train'))
+        train = table.select(['paper_id', 'group_id', 'source_sha256']).filter(pc.equal(split, 'train'))
         if papers and any(canonical_id(value) in papers for value in train['paper_id'].to_pylist()):
             raise ValueError('held-out paper/group/content would enter training or replay')
         if groups and pc.any(pc.is_in(train['group_id'], value_set=pa.array(sorted(groups), type=pa.string()))).as_py():
@@ -167,17 +168,22 @@ class Trainer:
         self.test_only = corpus.manifest['test_only'] or (replay is not None and replay.manifest['test_only'])
 
     def _stream(self, source, length):
-        key = f'{source}:{length}'
+        data = self.corpus if source == 'new' else self.replay
+        scheduled = (data.blocks is not None and self.cfg.long_seq_len is not None
+                     and self.cfg.long_seq_len > self.cfg.seq_len)
+        key = f'{source}:{self.cfg.seq_len if scheduled else length}'
         if key not in self.streams:
-            data = self.corpus if source == 'new' else self.replay
-            dataset = WindowDataset(data, 'train', length)
-            seed = self.cfg.seed + length + (1 if source == 'replay' else 0)
+            dataset = WindowDataset(data, 'train', self.cfg.long_seq_len if scheduled else length)
+            seed = self.cfg.seed + dataset.seq_len + (1 if source == 'replay' else 0)
             if data.blocks is not None:
-                from .paper_blocks import BlockStream
-                self.streams[key] = BlockStream(dataset, seed)
+                from .paper_blocks import BlockStream, ScheduledBlockStream
+                stream_type = ScheduledBlockStream if scheduled else BlockStream
+                self.streams[key] = stream_type(dataset, seed)
             else:
                 self.streams[key] = StatefulStream(dataset, seed,
                                                   preserve_targets=data.manifest.get('paper_sampling') == 'complete-targets-v1')
+        if scheduled:
+            self.streams[key].length = length
         return self.streams[key]
 
     def step(self, target_tokens=None, new_token_budget=None, micro_batch_size=None):
@@ -263,8 +269,28 @@ class Trainer:
         self.model.load_state_dict(state['model']); self.optimizer.load_state_dict(state['optimizer'])
         self.scaler.load_state_dict(state.get('scaler', {}))
         self.counters = state['counters'].copy()
+        if (any(type(self.counters.get(k)) is not int or self.counters[k] < 0
+                for k in ('steps', 'tokens', 'new_tokens', 'replay_tokens'))
+                or self.counters['tokens'] != self.counters['new_tokens'] + self.counters['replay_tokens']
+                or (self.replay is None and self.counters['replay_tokens'])):
+            raise ValueError('invalid checkpoint token counters')
+        self.streams.clear()
         for key, value in state['streams'].items():
-            source, length = key.split(':'); self._stream(source, int(length)).load_state_dict(value)
+            source, length = key.split(':')
+            if (source not in ('new', 'replay') or (source == 'replay' and self.replay is None)
+                    or int(length) not in (self.cfg.seq_len, self.cfg.long_seq_len)):
+                raise ValueError('invalid checkpoint sampler identity')
+            stream = self._stream(source, int(length))
+            if key not in self.streams:
+                raise ValueError('checkpoint has multiple context samplers for a single pass')
+            stream.load_state_dict(value)
+        if self.cfg.long_seq_len and self.cfg.long_seq_len > self.cfg.seq_len:
+            for source, data in (('new', self.corpus), ('replay', self.replay)):
+                if data is None or data.blocks is None:
+                    continue
+                stream = self.streams.get(f'{source}:{self.cfg.seq_len}')
+                if (stream.consumed_targets() if stream else 0) != self.counters[source+'_tokens']:
+                    raise ValueError('checkpoint sampler and token counters disagree')
         torch.set_rng_state(state['torch_rng']); random.setstate(state['python_rng'])
         if self.device.type == 'cuda' and state['cuda_rng']:
             torch.cuda.set_rng_state_all(state['cuda_rng'])

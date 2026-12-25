@@ -14,6 +14,7 @@ from scripts.inventory_paper_text import sha256, write_json
 
 
 REVISION = "cee894837962fede5612cccf2a4c7cacf49b4c3a"
+APPROVED_BASES = frozenset({"explicit-license", "individual-evidence", "paper-specific-exception"})
 
 
 def install_file(source, target, expected):
@@ -77,17 +78,17 @@ def prepare_index(work, previous, evidence=None, exception_profile=None):
     plan=work/"all-papers"/"paper_split.json"
     if not plan.is_file():
         run_module("plan_paper_corpus","--inventory",inventory,"--output",plan.parent,"--previous-corpus",previous)
-    if exception_profile is None:
-        exception_profile=Path(__file__).resolve().parents[1]/"configs"/"research_scope"/"japan_30_4_candidate.json"
-    exception_hash=sha256(exception_profile)
+    # An inventory profile is useful for counting candidates, not a training grant.
+    exception_hash=sha256(exception_profile) if exception_profile else None
     evidence_hash = sha256(evidence) if evidence else None
     scope_key=hashlib.sha256(json.dumps(dict(evidence=evidence_hash,exception=exception_hash),
                                         sort_keys=True,separators=(",",":")).encode()).hexdigest()[:16]
     scope=work/("research-scope-"+scope_key)/"research_scope.json"
     if not scope.is_file():
         args = ["--evidence", evidence] if evidence else []
-        run_module("research_paper_rights","--inventory",inventory,"--plan",plan,"--output",scope.parent,
-                   "--exception-profile",exception_profile,*args)
+        if exception_profile:
+            args += ["--exception-profile", exception_profile]
+        run_module("research_paper_rights","--inventory",inventory,"--plan",plan,"--output",scope.parent,*args)
     ledger = json.loads(scope.read_text())
     if (ledger["revision"] != REVISION or ledger["evidence_sha256"] != evidence_hash
             or ledger["exception_profile_sha256"] != exception_hash
@@ -109,28 +110,87 @@ def ensure_previous(work):
     return previous
 
 
-def release_audit(path, pilot):
+def require_approved(data):
+    bases = data.record_value_counts("research_basis_status")
+    if not bases or not bases.keys() <= APPROVED_BASES:
+        raise ValueError("unreviewed candidate or unknown research basis cannot be used for training")
+
+
+def check_groups(table):
+    """One canonical paper per group, with no edition or exact body alias."""
+    import pyarrow.compute as pc
+    for name in ("group_id", "paper_id", "source_sha256"):
+        if table[name].null_count or pc.count_distinct(table[name]).as_py() != len(table):
+            raise ValueError(f"missing or duplicate paper group, id or body ({name})")
+
+
+def prepared_release(drive_data, pilot):
+    """Adopt an offline release only with its final manifest and matching audit."""
+    purpose = "smoke" if pilot else "pretraining"
+    path = drive_data/("prepared-"+purpose+"-v1")
+    if not path.exists():
+        return None
+    if not (path/"manifest.json").is_file():
+        raise ValueError(f"unfinished {purpose} transfer, waiting for the verified manifest")
+    report = release_audit(path, pilot)
+    if (report.get("purpose") != purpose or report.get("source_shards") != 50
+            or report.get("review_gate") != "body-screen-v2"
+            or not report.get("inventory_sha256") or not report.get("inventory_audit_sha256")):
+        raise ValueError("unexpected prepared release provenance")
+    return path
+
+
+def release_audit(path, pilot, *, inventory_only=False):
     data = Corpus(path)
-    sidecar = "qualification-audit.json" if pilot else "research_audit.json"
+    sampled = pilot and not (path/"research_audit.json").is_file()
+    sidecar = "qualification-audit.json" if sampled else "research_audit.json"
     report = json.loads((path/sidecar).read_text(encoding="utf-8"))
-    identity = data.manifest["input_sha256"] if pilot else data.fingerprint
+    identity = data.manifest["input_sha256"] if sampled else data.fingerprint
     if (data.blocks is None or data.manifest["test_only"] or report["revision"] != REVISION
             or report["corpus_sha256"] != identity or report["split_counts"] != data.manifest["split_counts"]
-            or (pilot and (report.get("body_gate") not in {"private-pilot-v2", "private-pilot-v3"}
+            or (pilot != (sampled or report.get("purpose") == "smoke"))
+            or (sampled and (report.get("body_gate") not in {"private-pilot-v2", "private-pilot-v3"}
                            or report["shards_consulted"] != 50
                            or report["pairs_with_jaccard_at_least_0_8"] or report["historical_near_duplicates"]))):
         raise ValueError("corpus audit does not describe this research release")
-    if not pilot:
-        basis_counts = report.get("research_basis_counts", {})
-        observed = set(data.record_unique_values("research_basis_status"))
-        if (sum(basis_counts.values()) != len(data.records) or not observed
-                or not observed.issubset(basis_counts)):
-            raise ValueError("corpus audit omits or miscounts research-use basis statuses")
+    if data.record_value_counts("split") != data.manifest["split_counts"]:
+        raise ValueError("paper records differ from split counts")
+    if not sampled and report.get("research_basis_counts") != data.record_value_counts("research_basis_status"):
+        raise ValueError("corpus audit omits or miscounts research-use basis statuses")
+    if report.get("purpose") is not None:
+        import pyarrow.compute as pc
+        table = data.blocks.records.table
+        check_groups(table)
+        shards = {f"paper_text/train-{i:05d}-of-00050.parquet" for i in range(50)}
+        if (report.get("inventory_sha256") != data.manifest["input_sha256"]
+                or set(data.record_unique_values("kind")) != {"paper"}
+                or set(data.record_unique_values("source_repo")) != {"secemp9/arxiv-complete"}
+                or set(data.record_unique_values("source_revision")) != {REVISION}
+                or not set(data.record_unique_values("source_file")) <= shards
+                or report.get("stored_token_bytes") != 2 * data.manifest["tokens"]):
+            raise ValueError("prepared paper source identity differs")
+        sizes = pc.subtract(pc.subtract(table["end"], table["start"]), 1)
+        targets = {name: pc.sum(pc.filter(sizes, pc.equal(table["split"], name))).as_py()
+                   for name in ("train", "validation", "test")}
+        if targets != report.get("target_tokens"):
+            raise ValueError("prepared paper target totals differ")
+    if not inventory_only:
+        require_approved(data)
+    # Check completeness before adopting a release. PaperBlocks also verifies
+    # the declared SHA-256 before opening each selected block for reading.
+    for spec in data.manifest["blocks"]:
+        block = path/"blocks"/spec["file"]
+        if not block.is_file() or block.stat().st_size != spec["tokens"] * 2:
+            raise ValueError(f"missing or partial token block {block.name}")
     data.require_holdouts()
     return report
 
 
 def ensure_pilot(work, drive_data, evidence=None):
+    if evidence is None:
+        ready = prepared_release(drive_data, True)
+        if ready is not None:
+            return ready
     previous=ensure_previous(work)
     inventory,scope=prepare_index(work,previous,evidence)
     ledger=json.loads(scope.read_text())
@@ -154,6 +214,10 @@ def ensure_pilot(work, drive_data, evidence=None):
 
 def ensure_full(work, drive_data, evidence=None):
     from scripts.finalize_research_corpus import finalize
+    if evidence is None:
+        ready = prepared_release(drive_data, False)
+        if ready is not None:
+            return ready
     previous=ensure_previous(work)
     inventory_file,scope_file=prepare_index(work,previous,evidence)
     scope=json.loads(scope_file.read_text())
@@ -161,7 +225,8 @@ def ensure_full(work, drive_data, evidence=None):
     partitions=drive_data/("token-partitions-"+scope["index_sha256"][:12])
     if (target/"manifest.json").is_file() and (target/"research_audit.json").is_file():
         release_audit(target, False)
-        _cleanup_verified_partitions(partitions)
+        # A resumed upload may be visible in Drive before all its bytes are
+        # durable. Preserve the separate source receipts on this path.
         return target
     inventory=json.loads(inventory_file.read_text())
     index=scope_file.parent/scope["index_file"]
@@ -213,6 +278,11 @@ def ensure_full(work, drive_data, evidence=None):
     # only needs one source shard and its working token partition at a time.
     finalize(partitions,previous,target,8*1024**2)
     release_audit(target, False)
+    # Remove this build's scratch partitions only after every published block
+    # can be read back and matches its manifest, including the last block.
+    for spec in json.loads((target/"manifest.json").read_text())["blocks"]:
+        if sha256(target/"blocks"/spec["file"]) != spec["sha256"]:
+            raise ValueError("Drive token block verification failed, keeping source partitions")
     _cleanup_verified_partitions(partitions)
     return target
 

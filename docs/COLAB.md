@@ -1,49 +1,64 @@
 # Google Colab ProでMAP-44Mを学習する
 
-1. [学習NotebookをColabで開く](https://colab.research.google.com/github/Unjuno/model-as-a-paper/blob/feat/trainable-map44m/notebooks/train_colab.ipynb)。研究用のGoogleアカウントで「ランタイム → ランタイムのタイプを変更 → GPU」を選び、セルを上から実行する。最初に実機のGPU、VRAM、CUDA、PyTorch、ネイティブBF16を表示する。CUDAを利用できる場合だけ学習が進む。
-2. NotebookがGitの固定コミットを取得し、ColabのCUDA版PyTorchを使って依存を導入する。Driveマウントを承認する。作業領域は `/content`、保存先は `MyDrive/MAP44M/paper-text-cee89483`。研究中の重み・生成例・本文は個人のマイドライブに置く。
-3. 全50シャードの `paper_text` から固定した小規模分割を準備する。初回は全件索引の取得に時間がかかる。利用根拠、版の欠損、論文単位の分割、同一本文と類似本文、Tokenizerを監査する。固定済みの旧Tokenizerは旧trainのみで構築した。親モデルの復元元は `MyDrive/MAP44M/run-001`。別の研究者がゼロから始める場合は初期化セルの `INITIALIZATION = 'from-scratch'` を選ぶ。
-4. 10回GPUで更新してDriveに保存し、新規のローカルディレクトリに復元して通算20回まで更新する。有限損失、再開前後の処理量、ピークGPUメモリ、更新時とDrive込みの速度を表示する。
-5. 全件準備セルで全50シャードの本文と配布元SHA-256を照合する。非商用研究に利用可能な論文を選び、内容検査と類似判定の結果を保存する。原資料とPDFは取得しない。Driveに準備済みのコーパスがあれば使う。追加の個別許諾や適用例外を確認した場合は、根拠ファイルのパスを `EVIDENCE` に指定する。データとrunの保存先は根拠ファイルのハッシュごとに分かれる。
-6. 本学習の既定目標は採用trainの次トークン予測対象を1巡すること。各Colabセッションは既定6時間を上限に保存して終了する。最大トークン数を指定した場合は先に達した上限で終了する。再接続後は同じ設定で上から実行する。新しいrunの処理量は親モデルの1,000万トークンと別に記録する。
-7. 新規1,000万・5,000万・1億・5億トークンと、以後5億トークンごと、各セッション終了時に、要旨・導入・方法・考察の固定プロンプトで続き生成と反復率を記録する。生成本文はDriveの `continuations-*.json` に保存される。初期重みは `initial.json` で保管する。最終セルで `SCORE_ALL_VALIDATION` を有効にすると、選んだチェックポイントと初期重みを全validationの同一条件で比較する。モデル選択後に `FINAL_MODEL_SELECTED` を有効にして全testを採点する。完了した論文ごとの結果はDriveに保存され、再接続時に検証して続けられる。
+## 最初の実行
 
-## 認証済みWSLからCLIで実行する
+1. [作業ブランチのNotebookを開く](https://colab.research.google.com/github/Unjuno/model-as-a-paper/blob/feat/trainable-map44m/notebooks/train_colab.ipynb)。右上で研究用アカウントを確認し、ランタイムのタイプを変更する。A100を優先し、G4かL4も利用できる。CPUとT4では最初のセルで停止する。GPU接続中は学習前でも計算ユニットを消費し得る。
+2. 先頭から実行する。GPU名、VRAM、CUDA、PyTorchとネイティブBF16の有無を表示し、ソースを指定のGitコミットに固定する。Notebookの固定先が古い場合は再読み込みする。古いPythonモジュールがロードされた場合はセッションを再起動する。
+3. Drive接続を承認する。一時領域は `/content`、保存先は非公開の `MyDrive/MAP44M/paper-text-cee89483`。重み、生成本文、評価本文、根拠ファイルを共有リンクやPRに載せない。
+4. 50シャードにわたる小規模データを監査する。モデルは44,577,280パラメータ。10回更新してDriveへ保存し、新しい一時ディレクトリに復元して通算20回まで更新する。初期重みとの差、AdamWの更新数、処理済みトークン数、損失・勾配の有限性とVRAMを検査する。同じGPU・PyTorch・設定で完了済みなら `session_updates` は0となり、今回の速度は空欄になる。
+5. 本学習セルは独立した初期重みを使う。旧216本の試験・動作確認の重みは保持する。既定の上限は採用train内で各論文の先頭記号を除く全予測位置を1巡した数。Driveへの確定後に停止し、同条件で続けられる。Colabの割当状況や利用枠により複数セッションを要する。
 
-対象ブランチを開いたWSLのリポジトリで実行する。`sessions` で同じrunのセッションを確認し、すでに実行中ならその名前で状態を確認する。新規セッションの例はTesla T4を指定している。Driveの同意が必要な場合は `drivemount` が表示するリンクを研究用アカウントで開く。長時間のセルを含むため、CLIの無出力タイムアウトを解除し、学習時間はNotebookの `MAX_RUNTIME_SECONDS` で管理する。[Google公式Colab CLI](https://github.com/googlecolab/google-colab-cli#workspace-notebook-execution-with-drive-integration)
+## 対象データと事前準備
+
+`secemp9/arxiv-complete` の `cee894837962fede5612cccf2a4c7cacf49b4c3a` に固定し、対象は `paper_text` のみ。元のTeXソースやPDFを取得せず、本文中のLaTeX構造を保持する。全件の監査と採用判定を分け、確認済みの明示ライセンスと論文別の根拠を使用する。arXivへの配布許諾や法定例外の候補だけでは採用しない。版情報の欠落、完全一致と類似判定の限界は[監査記録](PAPER_TRAINING_PLAN.md)を参照。
+
+初回に索引から準備する場合、原版の圧縮50シャード、生成するトークン区画と最終ブロック、保存世代に相応の時間と空き容量が必要になる。中断時は受領記録とSHA-256が一致する区画を再利用する。先に全件を監査済みなら、次の方法で既存の本文審査済みデータから再トークン化せずに作成できる。
+
+```bash
+# SOURCE は body-screen-v2 の確定ディレクトリ。SHA は検証済みの manifest.json の SHA-256。
+python -m scripts.authorized_release --source "$SOURCE" --expected-manifest "$SHA" --target prepared-smoke-v1 --pilot
+python -m scripts.authorized_release --source "$SOURCE" --expected-manifest "$SHA" --target prepared-pretraining-v1
+```
+
+上記2ディレクトリを保存先の直下に置く。各 `blocks/`、`records.parquet`、`tokenizer.json`、`research_audit.json` を検証してから最後に `manifest.json` を確定する。アップロード途中のディレクトリを検出すると停止する。追加の論文別の許諾や適用根拠を審査済みなら、`EVIDENCE` に非公開のJSONLパスを指定する。保存先は根拠ファイルのハッシュごとに分かれる。Tokenizerは旧trainのみから得たものを固定し、旧評価論文を新trainに含めない。
+
+## 設定の区別
+
+| 設定 | 学習への影響 |
+| --- | --- |
+| データ、Tokenizer、文脈長、学習率とスケジュール、精度、有効バッチ | 変更すると実験条件が変わる。既定は1,024から4億トークン後に2,048、32,768予測位置/更新、最大学習率0.0006 |
+| `MAX_TRAIN_TOKENS` | 既定は1巡。短い実験を別に作る場合に設定する。上限に連動してウォームアップとクールダウンが変わるため別runになる |
+| microbatch・勾配累積 | 有効バッチを維持すれば主にメモリと速度に影響する。端数窓を保持して正確に目標数で更新するため、実際の分割回数は変動する。数値丸めの差はあり得る |
+| `torch.compile` | 実行方法。従来の実測条件であるL4・BF16・PyTorch 2.14.1+cu130だけ既定で有効 |
+| 保存・評価間隔、実行時間 | 観測と運転に関わる。保存ステップ、秒数、評価ステップは設定に記録する。Drive転送間隔とセッション時間は実行時に変更可能。既定のセッション上限は10時間。処理中の更新や保存の終了を待つ |
+
+## 保存、切断、再開
+
+スナップショットには重み、AdamW、学習率の設定と処理量、Python・Torch・CUDAの乱数、samplerと読取位置、FP16 scaler、データ識別情報、設定とログを含める。学習率は保存済みのスケジュールと処理量から決定的に復元する。SHA-256とメタデータの照合後に一時ディレクトリを確定し、最後に `committed.json` を置き換える。初期・最新・直前の確定世代を保持する。Driveの同期には遅延があり得るので、終了時は最後の保存結果を確認する。
+
+再接続は同じアカウントで上から実行する。強制切断でロックが残るときは、古いVMが終了し、同じrunの学習がほかにないことを確認してから、Driveセルの `RECOVER_STALE_SMOKE_LOCK` または `RECOVER_STALE_TRAIN_LOCK` を該当する方だけ一度有効にする。旧セッションの書込権限は再確認される。別VMで同じrunを同時に起動しない。Driveマウントは分散ロックサービスの整合性を保証しない。
+
+## 評価
+
+1,000万、5,000万、1億、以降5億トークンごととセッション終了時に、要旨・導入・方法・考察の続きを生成する。途中の検証は固定した標本で行う。設定した終点で初期状態と学習後の全validation・全testを比較する。testは学習条件や重みの選択に使わない。全検証損失とBPBの低下、空出力の有無、節と温度別の4-gram反復率中央値が0.50未満かを記録する。自動判定を通過しても文章の一貫性や科学的正確性は別途確認が必要。非公開Driveの `continuations-*.json` と `paired-validation-*.json` を読む。
+
+## 認証済みWSLのColab CLI
+
+ブラウザで同じrunを開始済みなら新しいVMを確保しない。CLIでは認証先と利用枠を確認してから、セッション名を固定する。認証コードをノートブックやチャットに記録しない。
 
 ```bash
 colab --auth=adc sessions
 colab --auth=adc usage
-colab --auth=adc new -s map44m-paper --gpu T4
-colab --auth=adc drivemount -s map44m-paper
-cp notebooks/train_colab.ipynb /tmp/map44m_train.ipynb
-colab --auth=adc exec -s map44m-paper --timeout 0 -f /tmp/map44m_train.ipynb
+export COLAB_CLI_REQUEST_TIMEOUT=60 REQUEST_TIMEOUT=60
+colab --auth=adc new -s map44m-paper --gpu A100
+colab --auth=adc url -s map44m-paper
 ```
 
-Drive保存後にセッションを閉じる。再開時は同じ `STORE` と `RUN_NAME` を使う。
+Drive連携が対話を要求する場合は、表示されたURLで同じVMへ接続して `from google.colab import drive` と `drive.mount('/content/drive')` を実行する。ノートブックをCLIで実行する場合は出力が付いてもGitに入らない作業コピーを使う。Driveの復元と保存を確認してから、この実験のセッションだけを停止する。
 
 ```bash
+cp notebooks/train_colab.ipynb /tmp/map44m_train.ipynb
+colab --auth=adc exec -s map44m-paper --timeout 0 -f /tmp/map44m_train.ipynb
 colab --auth=adc stop -s map44m-paper
 colab --auth=adc usage
 ```
-
-## 設定
-
-全件評価のセルでは、validationの実際の節見出しと書き出しからも続き生成を行う。同じ箇所の著者本文と4-gram反復率を比較し、書き出しと生成本文はDriveの `paired-validation-*.json` に保存する。
-
-| 設定 | 学習への影響 |
-| --- | --- |
-| データ、Tokenizer、sequence length、学習率、学習率スケジュール、精度、有効バッチトークン数 | 学習条件。変更時は新しいrunとし、親の識別情報を残す |
-| 最大トークン数 | そのrunの累積学習量に対する上限。継続時に引き上げられる |
-| microbatchとgradient accumulation | 有効バッチと文脈長を一定にしてVRAMと速度を調整する。演算順による数値差はあり得る |
-| `torch.compile` | 実行性能だけの設定。L4/BF16・T4/FP16・PyTorch 2.14.1+cu130で実論文pilotを比較済み。Notebookはこの組合せだけ自動有効化し、他のGPU・版ではeagerを使う。metricsとcheckpoint runtimeへ記録され、同じ学習条件でresume時に切替可能 |
-| checkpoint・評価間隔、Drive転送間隔、1回の最大実行時間 | 保存・観測と運転の条件。評価間隔は比較プロトコルとしてrunに固定している |
-
-Notebookの初期学習条件は`configs/map44.json`と合わせ、sequence length 1,024から4億train tokens後に2,048へ切り替え、有効batchを32,768予測tokens/update、learning rateを0.0006とする。全trainを一巡する設定で、更新前1% warmup・末尾10% cooldownをrun内の総token数から計算する。これらは学習内容を決める条件なので、途中で変える場合は既存runを再開せず、新しいrunにする。
-
-microbatch 8はL4/T4の両方で、同じsequence lengthと32,768 tokens/updateを保って測定した。L4はmicrobatch 16へ増やしても速度はほぼ変わらずVRAMだけ増え、T4では2,048/microbatch 16がOOMになった。Notebookはmicrobatch 8を基準とし、gradient accumulationで有効batchを維持する。
-
-Driveには重み、Adam、学習率を決める設定と処理量、Python・Torch・CUDAのRNG、samplerとバッチ途中の読取位置、FP16 scalerを保存する。新規の保存では学習設定、Tokenizer、学習ログ、作成済みの実行報告にも個別のSHA-256を記録する。転送後に照合して `committed.json` を更新し、復元時にも検証する。実行中はrun単位のwriter lockを保持する。強制切断で残ったlockは、同名runが他のColabセッションで停止していることを確認した後で解除する。
-
-全件の索引、検証済みトークン区画、最終ブロックと保存世代にDrive容量が必要になる。元の50シャードは圧縮70.27 GB。初回の本体準備は1シャードずつ処理できる。準備中に切断された場合は、確定済み区画のハッシュを検証して続ける。全件の学習には複数のColabセッションが必要になる。[データ利用の判断・規模・評価結果](PAPER_TRAINING_PLAN.md)

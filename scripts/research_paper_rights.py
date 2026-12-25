@@ -97,8 +97,10 @@ def build(inventory_file, plan_file, output, evidence_file=None, exception_profi
                          WHEN r.license_basis IS NOT NULL THEN 'explicit-license'
                          WHEN x.basis IS NOT NULL THEN 'statutory-exception-candidate'
                          ELSE 'awaiting-basis' END AS basis_status,
-                    coalesce(e.reference, x.reference) AS reference,
-                    coalesce(e.jurisdiction, x.jurisdiction) AS jurisdiction
+                    coalesce(e.reference, CASE WHEN r.license_basis IS NOT NULL THEN s.license END,
+                             x.reference) AS reference,
+                    coalesce(e.jurisdiction, CASE WHEN r.license_basis IS NOT NULL THEN 'Japan' END,
+                             x.jurisdiction) AS jurisdiction
             FROM source s LEFT JOIN frozen f USING(text_sha256)
             LEFT JOIN rules r ON regexp_replace(s.license, '^https?://', '')=r.label
             LEFT JOIN reviewed e ON e.paper_id=s.paper_id AND e.digest=s.text_sha256

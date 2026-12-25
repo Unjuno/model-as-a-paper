@@ -69,6 +69,8 @@ def test_block_record_summaries_use_arrow_without_materializing_rows(tmp_path, m
 
     assert set(data.record_unique_values("split")) == {"train", "validation", "test"}
     assert data.record_value_counts("split") == {"train": 2, "validation": 1, "test": 1}
+    from scripts.evaluate_paper_continuations import split_records
+    assert list(split_records(data, "validation", ["paper_id"])) == [{"paper_id": "1"}]
     data.require_holdouts()
     assert colab_paper_data.release_audit(path, False) == audit
 
@@ -154,6 +156,72 @@ def test_block_training_restores_partial_window_and_optimizer(tmp_path):
     assert all(torch.equal(t, b["model"][k]) for k,t in a["model"].items())
     for key, state in a["optimizer"]["state"].items():
         assert all(torch.equal(t,b["optimizer"]["state"][key][name]) for name,t in state.items())
+
+
+@pytest.mark.parametrize("pause,short,long", [(2, 16, 32), (3, 16, 32), (2, 13, 29)])
+def test_context_switch_covers_every_train_target_once_after_resume(tmp_path, monkeypatch, pause, short, long):
+    """Observe the actual optimizer targets, including a tail split across updates."""
+    from model_as_a_paper import training
+
+    path, _ = make_corpus(tmp_path)
+    data = Corpus(path)
+    expected = [i for r in data.records if r["split"] == "train"
+                for i in range(r["start"] + 1, r["end"])]
+    cfg = config()
+    cfg["training"].update(batch_tokens=11, switch_after_tokens=22, seq_len=short, long_seq_len=long)
+    original_get = WindowDataset.__getitem__
+    original_loss = training.F.cross_entropy
+    seen = []
+
+    def with_positions(dataset, index):
+        x, y, sizes = original_get(dataset, index)
+        start, stop = dataset.windows[index]
+        # This tiny fixture fits in the vocabulary. Give every target a unique
+        # position label so repeated text cannot conceal a skipped position.
+        y[:stop-start-1] = np.arange(start+1, stop)
+        return x, y, sizes
+
+    def record_targets(logits, targets, **kwargs):
+        seen.extend(targets[targets != -100].tolist())
+        return original_loss(logits, targets, **kwargs)
+
+    monkeypatch.setattr(WindowDataset, "__getitem__", with_positions)
+    monkeypatch.setattr(training.F, "cross_entropy", record_targets)
+
+    def run(name, steps, resume=False):
+        return train(cfg, path, tmp_path/name, steps=steps, token_limit=len(expected),
+                     seconds=120, resume=resume, allow_test_data=True)
+
+    run("continuous", 100)
+    uninterrupted = seen.copy()
+    seen.clear()
+    run("resumed", pause)
+    run("resumed", 100, resume=True)
+    assert sorted(seen) == expected
+    assert seen == uninterrupted
+    first, last = (read_checkpoint(tmp_path/name) for name in ("continuous", "resumed"))
+    assert last["counters"]["tokens"] == len(expected)
+    assert last["streams"] == first["streams"]
+    for key, value in first["model"].items():
+        assert torch.equal(value, last["model"][key])
+
+
+def test_context_sampler_rejects_valid_but_miscounted_resume_position(tmp_path):
+    from model_as_a_paper.model import ModelConfig
+    from model_as_a_paper.training import TrainConfig, Trainer
+
+    data, _ = make_corpus(tmp_path)
+    cfg = config()
+    worker = Trainer(Corpus(data), ModelConfig(**cfg["model"]), TrainConfig(**cfg["training"]),
+                     allow_test_data=True)
+    worker.step(target_tokens=3)
+    state = worker.state_dict()
+    state["streams"]["new:16"]["offset"] -= 1
+    with pytest.raises(ValueError, match="sampler and token counters"):
+        worker.load_state_dict(state)
+    state["streams"].clear()
+    with pytest.raises(ValueError, match="sampler and token counters"):
+        worker.load_state_dict(state)
 
 
 def test_drive_corpus_disconnect_leaves_no_release_and_retry_verifies_blocks(tmp_path, monkeypatch):

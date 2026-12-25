@@ -89,8 +89,9 @@ Tokenizer学習は既定8MiB、入力JSONLは256MiBまで。大きいデータ�
 
 [学習NotebookをColabで開く](https://colab.research.google.com/github/Unjuno/model-as-a-paper/blob/feat/trainable-map44m/notebooks/train_colab.ipynb)。GPUを選択し、上から実行してください。全50シャードの固定分割を使った小規模な動作確認で、10回のGPU更新、Drive保存、復元後の10回の更新を検証します。続いて、利用根拠と本文検査を通った全trainで論文本文の続きを学習します。モデルの固有パラメータは44,577,280です。
 
-作業領域は `/content`、確定したデータと学習状態の保存先は個人の `MyDrive/MAP44M/paper-text-cee89483` です。旧runの1,000万トークン時点の重みとTokenizerを引き継ぎ、新しい分割の評価論文を初期学習から保護します。再接続では同じ設定でSHA-256、処理量、sampler状態を検証します。利用根拠の追加、学習条件、Drive運用、品質評価の手順を記載しています。[Colab運用メモ](docs/COLAB.md)・[論文本文の学習計画](docs/PAPER_TRAINING_PLAN.md)
+作業領域は `/content`、確定データの保存先は個人の `MyDrive/MAP44M/paper-text-cee89483` です。A100を優先し、CPUとT4では学習を開始しません。旧実験のTokenizerと論文単位の分割を固定し、スモークと本学習をそれぞれ新しい初期重みから開始します。旧重みは保管します。再接続ではSHA-256、設定、処理量、sampler状態を検証します。[Colab運用メモ](docs/COLAB.md)・[論文本文の学習計画](docs/PAPER_TRAINING_PLAN.md)
 
+```bash
 # GPUマシン上で、小さなforward/backward/optimizer実測。checkpointを書きません。
 python -m model_as_a_paper.cli bench --config configs/map44.json \
   --data data/papers --device cuda --steps 2 \

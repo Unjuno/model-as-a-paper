@@ -54,10 +54,11 @@ def verify(run):
             'corpora': state['corpora']}
 
 
-def snapshot(run, drive_run):
+def snapshot(run, drive_run, *, owner=None):
     run, drive_run = Path(run), Path(drive_run)
     metadata = verify(run)
     drive_run.mkdir(parents=True, exist_ok=True)
+    check_writer(drive_run, owner)
     try:
         previous_directory = json.loads((drive_run/'committed.json').read_text(encoding='utf-8')).get('directory')
     except (OSError, json.JSONDecodeError, AttributeError, TypeError):
@@ -81,6 +82,7 @@ def snapshot(run, drive_run):
                 raise ValueError('snapshot verification differs from local checkpoint')
             committed_name = f"snapshot-step-{metadata['steps']:09d}-{metadata['sha256'][:12]}-{uuid.uuid4().hex[:8]}"
             committed = drive_run/committed_name
+            check_writer(drive_run, owner)
             os.replace(staging, committed)
             pointer_tmp = drive_run/'.committed.json.tmp'
             with pointer_tmp.open('w', encoding='utf-8') as f:
@@ -88,6 +90,7 @@ def snapshot(run, drive_run):
                                     'steps':metadata['steps'], 'tokens':metadata['tokens'],
                                     'sidecars':sidecars})+'\n')
                 f.flush(); os.fsync(f.fileno())
+            check_writer(drive_run, owner)
             os.replace(pointer_tmp, drive_run/'committed.json')
             try:
                 _prune_superseded_snapshots(drive_run, previous_directory=previous_directory)
@@ -259,21 +262,37 @@ def restore(drive_run, run, expected_config=None, expected_tokenizer=None, expec
     return verify(destination)
 
 
-def lock(drive_run, *, release=False):
+def check_writer(drive_run, owner):
+    """Fence a stale runtime that resumed after the operator recovered a lock."""
+    path = Path(drive_run)/'.training-writer.lock'
+    if owner is None:
+        if path.exists():
+            raise RuntimeError('another Colab session holds the training lock')
+        return
+    if (not path.is_file() or not owner.get('nonce')
+            or json.loads(path.read_text(encoding='utf-8')) != owner):
+        raise RuntimeError('Colab training lock ownership changed')
+
+
+def lock(drive_run, *, release=False, owner=None):
     """Hold a Drive-level single-writer lock for the entire training invocation."""
     drive_run = Path(drive_run); drive_run.mkdir(parents=True, exist_ok=True)
     path = drive_run/'.training-writer.lock'
     if release:
+        if owner is not None:
+            check_writer(drive_run, owner)
         path.unlink(missing_ok=True)
-        (drive_run/'.colab-writer.lock').unlink(missing_ok=True)
+        if owner is None:
+            (drive_run/'.colab-writer.lock').unlink(missing_ok=True)
         return {'released': True}
-    payload = {'pid':os.getpid(), 'created_unix':__import__('time').time()}
+    payload = {'pid':os.getpid(), 'created_unix':__import__('time').time(), 'nonce':uuid.uuid4().hex}
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError as exc:
         raise RuntimeError('Drive training lock exists; inspect active Colab sessions before resuming') from exc
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         json.dump(payload, f); f.flush(); os.fsync(f.fileno())
+    check_writer(drive_run, payload)
     return payload
 
 

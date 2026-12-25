@@ -206,3 +206,116 @@ class BlockStream:
             if (not 0 <= i < len(self.dataset)
                     or not 0 < consumed < int((self.dataset[i][1] != -100).sum())):
                 raise ValueError('invalid remaining paper targets')
+
+
+class ScheduledBlockStream:
+    """Shuffle whole blocks, then long windows, independently of active context.
+
+    Short-context updates consume slices from the same windows as long-context
+    updates. An optimizer boundary may split a slice again. The cursor denotes
+    the next unscored target, so changing context cannot reset the permutation.
+    """
+    protocol = 'paper-context-stream-v2'
+
+    def __init__(self, dataset, seed):
+        if not len(dataset):
+            raise ValueError('empty training split')
+        self.dataset, self.seed = dataset, seed
+        self.length = dataset.seq_len
+        intervals = dataset.windows
+        # A paper never spans blocks. Some blocks contain only held-out papers.
+        papers = np.searchsorted(intervals.end, dataset.corpus.blocks.ends, side='right')
+        self.bounds = np.r_[0, np.r_[0, intervals.cumulative][papers]]
+        targets = np.cumsum(intervals.end - intervals.start - 1, dtype=np.int64)
+        self.totals = np.r_[0, np.r_[0, targets][papers]]
+        self.blocks = np.flatnonzero(np.diff(self.bounds))
+        self.epoch = self.block_cursor = self.cursor = self.offset = 0
+        self.current = self._window_key = None
+        self._start_epoch()
+
+    def _permutation(self, count, scope):
+        key = f'{self.protocol}:{self.seed}:{self.epoch}:{scope}'
+        seed = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], 'big')
+        return torch.randperm(count, generator=torch.Generator().manual_seed(seed)).numpy()
+
+    def _start_epoch(self):
+        self.order = self.blocks[self._permutation(len(self.blocks), 'blocks')]
+        self._window_key = None
+
+    def _windows(self):
+        block = int(self.order[self.block_cursor])
+        if self._window_key != block:
+            first, last = map(int, self.bounds[block:block+2])
+            self.windows = first + self._permutation(last-first, block)
+            self._window_key = block
+        return self.windows
+
+    def next(self):
+        windows = self._windows()
+        index = int(windows[self.cursor])
+        start, stop = self.dataset.windows[index]
+        count = stop - start - 1
+        begin = self.offset // self.length * self.length
+        end = begin + self.length
+        x, y, sizes = (a[begin:end] for a in self.dataset[index])
+        if len(x) < self.length:
+            # A user-selected short context need not divide the long one.
+            pad = (0, self.length-len(x))
+            x = np.pad(x, pad, constant_values=self.dataset.corpus.tokenizer.pad_id)
+            y = np.pad(y, pad, constant_values=-100)
+            sizes = np.pad(sizes, pad)
+        y[:self.offset-begin] = -100
+        sizes[:self.offset-begin] = 0
+        self.current = (self.epoch, self.block_cursor, self.cursor, self.offset)
+        self.offset = min(end, count)
+        if self.offset == count:
+            self.offset = 0
+            self.cursor += 1
+            if self.cursor == len(windows):
+                self.cursor = 0
+                self.block_cursor += 1
+                if self.block_cursor == len(self.order):
+                    self.epoch += 1
+                    self.block_cursor = 0
+                    self._start_epoch()
+        return x, y, sizes
+
+    def retain_tail(self, taken):
+        previous_epoch = self.epoch
+        self.epoch, self.block_cursor, self.cursor, offset = self.current
+        self.offset = offset + taken
+        if self.epoch != previous_epoch:
+            self._start_epoch()
+
+    def state_dict(self):
+        return dict(format=self.protocol, identity=self.dataset.identity, seed=self.seed,
+                    epoch=self.epoch, block_cursor=self.block_cursor, cursor=self.cursor,
+                    offset=self.offset)
+
+    def load_state_dict(self, state):
+        if (state.get('format') != self.protocol or state.get('identity') != self.dataset.identity
+                or state.get('seed') != self.seed):
+            raise ValueError('paper context sampling protocol or corpus changed')
+        for name in ('epoch', 'block_cursor', 'cursor', 'offset'):
+            if type(state.get(name)) is not int or state[name] < 0:
+                raise ValueError('invalid paper context cursor')
+            setattr(self, name, state[name])
+        self._start_epoch()
+        if self.block_cursor >= len(self.order) or self.cursor >= len(self._windows()):
+            raise ValueError('invalid paper context cursor')
+        start, end = self.dataset.windows[int(self.windows[self.cursor])]
+        if self.offset >= end-start-1:
+            raise ValueError('invalid paper context target offset')
+        self.current = None
+
+    def consumed_targets(self):
+        """Reconstruct the token counter using offsets alone, without block I/O."""
+        completed = int(np.diff(self.totals)[self.order[:self.block_cursor]].sum())
+        intervals = self.dataset.windows
+        indices = self._windows()[:self.cursor]
+        papers = np.searchsorted(intervals.cumulative, indices, side='right')
+        previous = np.where(papers == 0, 0, intervals.cumulative[papers-1])
+        remaining = intervals.end[papers] - intervals.start[papers] - 1
+        remaining -= (indices-previous) * self.dataset.seq_len
+        partial = int(np.minimum(remaining, self.dataset.seq_len).sum())
+        return self.epoch * int(self.totals[-1]) + completed + partial + self.offset

@@ -10,6 +10,8 @@ __pycache__/
 .modal.toml
 .superpowers/
 .worktrees/
+.codex/*
+!.codex/agents/
 artifacts/
 data/
 runs/

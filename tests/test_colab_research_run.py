@@ -32,6 +32,12 @@ def test_notebook_session_persists_initial_and_resumes_into_a_fresh_directory(tm
     run2, b = colab.run_session(cfg, data, drive, work, token_limit=35, **knobs)
     assert run1 != run2 and a["restored_tokens"] == 0 and a["saved_tokens"] == 14
     assert b["restored_tokens"] == 14 and b["saved_tokens"] == 35
+    assert b["session_updates"] == 3 and b["session_median_tokens_per_second"] > 0
+    cached_run, cached = colab.run_session(cfg, data, drive, work, token_limit=35, **knobs)
+    assert cached["reused_checkpoint"] and cached["session_updates"] == 0
+    assert cached["session_median_tokens_per_second"] is None
+    colab.discard_local_copy(cached_run, drive, work)
+    assert not cached_run.exists() and run1.exists() and run2.exists()
     assert restore(drive, tmp_path/"zero", pointer_name="initial.json")["tokens"] == 0
     assert restore(drive, tmp_path/"after")["tokens"] == 35
     assert not (drive/".training-writer.lock").exists()

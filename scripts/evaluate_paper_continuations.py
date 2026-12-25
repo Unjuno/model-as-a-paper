@@ -37,6 +37,17 @@ class PaperWindows:
         return self.dataset[self.start + index]
 
 
+def split_records(corpus, split, columns):
+    table = getattr(corpus.records, "table", None)
+    if table is None:
+        yield from (r for r in corpus.records if r["split"] == split)
+        return
+    import pyarrow.compute as pc
+    selected = table.select(columns).filter(pc.equal(table["split"], split))
+    for batch in selected.to_batches(max_chunksize=1024):
+        yield from batch.to_pylist()
+
+
 def score_split(model, corpus, split, seq_len, batch_size=1, progress=None):
     dataset = WindowDataset(corpus, split, seq_len)
     papers = []
@@ -44,9 +55,7 @@ def score_split(model, corpus, split, seq_len, batch_size=1, progress=None):
     if progress:
         progress.mkdir(parents=True, exist_ok=True)
     saved = []
-    for record in corpus.records:
-        if record["split"] != split:
-            continue
+    for record in split_records(corpus, split, ["paper_id", "start", "end"]):
         start = cursor
         targets = record["end"] - record["start"] - 1
         cursor += (targets+seq_len-1)//seq_len
@@ -159,7 +168,7 @@ def main():
     args = parser.parse_args()
     torch.set_num_threads(args.threads)
     corpus = Corpus(args.corpus)
-    if any(row["kind"] != "paper" for row in corpus.records):
+    if set(corpus.record_unique_values("kind")) != {"paper"}:
         raise ValueError("expected paper-only corpus")
     report = {"corpus_sha256": corpus.fingerprint, "tokenizer_sha256": corpus.tokenizer.fingerprint,
               "device": args.device, "torch": str(torch.__version__), "dtype": "float32",

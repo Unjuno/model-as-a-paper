@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict
 import hashlib
+import heapq
 import json
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ import torch
 from model_as_a_paper.cli import load_model
 from model_as_a_paper.data import Corpus
 from model_as_a_paper.training import atomic_json, generate
-from scripts.evaluate_paper_continuations import check_evaluation_corpus, repeated_fourgram_fraction
+from scripts.evaluate_paper_continuations import check_evaluation_corpus, repeated_fourgram_fraction, split_records
 
 
 SECTIONS = {
@@ -50,13 +51,14 @@ def passage(text, section, tokenizer):
 
 
 def select(corpus, per_section=3):
-    rows = [r for r in corpus.records if r['split'] == 'validation']
+    rank = lambda r: hashlib.sha256(('map44m-passage-v1:'+r['source_sha256']).encode()).digest()
+    rows = heapq.nsmallest(512, split_records(corpus, 'validation',
+                                             ['paper_id', 'source_sha256', 'start', 'end']), key=rank)
     if not rows:
         raise ValueError('empty validation split')
-    rank = lambda r: hashlib.sha256(('map44m-passage-v1:'+r['source_sha256']).encode()).digest()
     selected = []
     counts = defaultdict(int)
-    for record in sorted(rows, key=rank)[:512]:
+    for record in rows:
         if all(counts[s] == per_section for s in SECTIONS):
             break
         start, stop = record['start']+1, record['end']-1
