@@ -389,7 +389,8 @@ def reconcile_metrics(output, checkpoint_step):
 def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, seconds=600,
           budget_usd=None, hourly_rate=None, device='cpu', resume=False, init_from=None,
           replay=None, allow_test_data=False, on_save=None, new_token_limit=None, start_cooldown=False,
-          micro_batch_size=None, checkpoint_steps=None, checkpoint_seconds=None, compile_model=False):
+          micro_batch_size=None, checkpoint_steps=None, checkpoint_seconds=None, compile_model=False,
+          on_evaluation=None):
     """Bounded invocation. Resume preserves state; init_from starts a new objective."""
     started = time.monotonic()
     _validate_runtime_knobs(micro_batch_size, checkpoint_steps, checkpoint_seconds)
@@ -465,13 +466,14 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
                 new_remaining = None if new_token_limit is None else new_token_limit - worker.counters['new_tokens']
                 if new_remaining is not None and new_remaining <= 0:
                     reason = 'new_token_limit'; break
-                before = time.monotonic()
+                # Some Windows monotonic clocks have a coarser tick than a small update.
+                before = time.perf_counter()
                 old_tokens = worker.counters['tokens']
                 if worker.device.type == 'cuda':
                     torch.cuda.reset_peak_memory_stats(worker.device)
                 record = worker.step(remaining, new_remaining, micro_batch_size=micro_batch_size)
                 if worker.device.type == 'cuda': torch.cuda.synchronize(worker.device)
-                record['step_seconds'] = time.monotonic() - before
+                record['step_seconds'] = time.perf_counter() - before
                 record['input_tokens'] = record['tokens'] - old_tokens
                 record['runtime_micro_batch_size'] = (worker.cfg.micro_batch_size if micro_batch_size is None
                                                       else micro_batch_size)
@@ -483,10 +485,14 @@ def train(config, corpus_path, output, *, steps=100, token_limit=500_000_000, se
                         record['steps'] % worker.cfg.evaluation_interval_steps == 0):
                     selection = 'spread' if data.blocks is not None else 'prefix'
                     scored = evaluate(worker.model, validation, worker.cfg.evaluation_max_windows, selection=selection)
+                    if not math.isfinite(scored['nll']):
+                        raise FloatingPointError('non-finite validation loss')
                     record['validation_nll'] = scored['nll']
                     record['validation_window_selection'] = selection
                     record['validation_windows'] = scored['windows']
                 log.write(json.dumps(record, allow_nan=False) + '\n'); log.flush()
+                if on_evaluation is not None and 'validation_nll' in record:
+                    on_evaluation(dict(record))
                 save_every_steps = worker.cfg.checkpoint_steps if checkpoint_steps is None else checkpoint_steps
                 save_every_seconds = worker.cfg.checkpoint_seconds if checkpoint_seconds is None else checkpoint_seconds
                 if record['steps'] % save_every_steps == 0 or time.monotonic() - last_save >= save_every_seconds:

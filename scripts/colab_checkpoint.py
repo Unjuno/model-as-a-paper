@@ -55,14 +55,11 @@ def verify(run):
 
 
 def snapshot(run, drive_run, *, owner=None):
+    from model_as_a_paper.training import atomic_json
     run, drive_run = Path(run), Path(drive_run)
     metadata = verify(run)
     drive_run.mkdir(parents=True, exist_ok=True)
     check_writer(drive_run, owner)
-    try:
-        previous_directory = json.loads((drive_run/'committed.json').read_text(encoding='utf-8')).get('directory')
-    except (OSError, json.JSONDecodeError, AttributeError, TypeError):
-        previous_directory = None
     lock = drive_run/'.colab-writer.lock'
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -71,6 +68,9 @@ def snapshot(run, drive_run, *, owner=None):
     try:
         os.write(fd, json.dumps({'pid': os.getpid(), 'checkpoint': metadata['file']}).encode())
         os.close(fd); fd = None
+        current = drive_run/'committed.json'
+        previous = json.loads(current.read_text(encoding='utf-8')) if current.exists() else None
+        previous_directory = previous['directory'] if previous is not None else None
         staging = Path(tempfile.mkdtemp(prefix='.snapshot-', dir=drive_run))
         try:
             sidecars = {name: sha256(run/name) for name in SIDECARS if (run/name).is_file()}
@@ -91,7 +91,10 @@ def snapshot(run, drive_run, *, owner=None):
                                     'sidecars':sidecars})+'\n')
                 f.flush(); os.fsync(f.fileno())
             check_writer(drive_run, owner)
-            os.replace(pointer_tmp, drive_run/'committed.json')
+            if previous is not None and previous.get('sha256') != metadata['sha256']:
+                atomic_json(drive_run/'previous-committed.json', previous)
+                check_writer(drive_run, owner)
+            os.replace(pointer_tmp, current)
             try:
                 _prune_superseded_snapshots(drive_run, previous_directory=previous_directory)
             except OSError:
@@ -105,8 +108,28 @@ def snapshot(run, drive_run, *, owner=None):
         lock.unlink(missing_ok=True)
 
 
+def pin_observation(drive_run, metadata, *, owner):
+    """Retain an evaluated snapshot independently of the rolling recovery pair."""
+    from model_as_a_paper.training import atomic_json
+    drive_run = Path(drive_run)
+    check_writer(drive_run, owner)
+    pointer = json.loads((drive_run/'committed.json').read_text(encoding='utf-8'))
+    if any(pointer.get(key) != metadata[key] for key in ('steps', 'tokens', 'sha256')):
+        raise ValueError('observation and latest Drive commit differ')
+    name = f"milestone-{metadata['tokens']}.json"
+    path = drive_run/name
+    if path.exists():
+        existing = json.loads(path.read_text(encoding='utf-8'))
+        if existing != pointer:
+            raise ValueError('refusing to overwrite a different observation')
+    else:
+        check_writer(drive_run, owner)
+        atomic_json(path, pointer)
+    return name
+
+
 def _prune_superseded_snapshots(drive_run, *, previous_directory=None):
-    """Keep the initial, current, and immediately previous committed snapshot.
+    """Keep initial, observed, current and immediately previous committed snapshots.
 
     This is deliberately called only after committed.json points at a fully
     copied and verified snapshot. A failed or interrupted upload therefore
@@ -118,13 +141,15 @@ def _prune_superseded_snapshots(drive_run, *, previous_directory=None):
     if (isinstance(previous_directory, str) and pattern.fullmatch(previous_directory)
             and (drive_run/previous_directory).is_dir()):
         protected.add(previous_directory)
-    for pointer_name in ("committed.json", "initial.json"):
-        pointer_path = drive_run/pointer_name
+    for pointer_path in (drive_run/"committed.json", drive_run/"initial.json", drive_run/"previous-committed.json",
+                         *drive_run.glob('milestone-*.json')):
         try:
             pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
             name = pointer.get("directory")
-        except (OSError, json.JSONDecodeError, AttributeError, TypeError):
+        except FileNotFoundError:
             continue
+        except (OSError, json.JSONDecodeError, AttributeError, TypeError):
+            return  # A failed read must not authorize deleting a pinned generation.
         if (isinstance(name, str) and pattern.fullmatch(name)
                 and (drive_run/name).is_dir()):
             protected.add(name)
@@ -229,7 +254,8 @@ def _restore_chunked(source, destination, pointer, latest,
 def restore(drive_run, run, expected_config=None, expected_tokenizer=None, expected_corpora=None,
             *, pointer_name='committed.json'):
     drive_run = Path(drive_run)
-    if pointer_name not in ('committed.json', 'initial.json'):
+    if (pointer_name not in ('committed.json', 'initial.json', 'previous-committed.json')
+            and not re.fullmatch(r'milestone-[0-9]+\.json', pointer_name)):
         raise ValueError('unknown Drive checkpoint pointer')
     pointer = json.loads((drive_run/pointer_name).read_text(encoding='utf-8'))
     directory = pointer['directory']
@@ -260,6 +286,45 @@ def restore(drive_run, run, expected_config=None, expected_tokenizer=None, expec
                 os.replace(item, destination/item.name)
         os.replace(staged/'latest.json', destination/'latest.json')
     return verify(destination)
+
+
+def recover_previous(drive_run, work, *, expected_config, expected_tokenizer, expected_corpora):
+    """Explicitly roll back a damaged latest commit. Never bypass an identity mismatch."""
+    from model_as_a_paper.training import atomic_json
+
+    drive_run, work = Path(drive_run), Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    owner = lock(drive_run)
+    try:
+        current = drive_run/'committed.json'
+        previous = drive_run/'previous-committed.json'
+        if (drive_run/'.colab-writer.lock').exists():
+            raise RuntimeError('another Colab session holds the checkpoint lock')
+        broken = current.read_bytes() if current.is_file() else None
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            if broken is not None:
+                try:
+                    # Check the latest without desired settings. A good snapshot
+                    # from a different experiment must never be rolled back.
+                    restore(drive_run, Path(tmp)/'current')
+                except (FileNotFoundError, ValueError, KeyError, TypeError):
+                    pass
+                else:
+                    raise ValueError('latest Drive commit is still valid')
+            old = previous.read_bytes()
+            result = restore(drive_run, Path(tmp)/'previous', pointer_name=previous.name,
+                             expected_config=expected_config, expected_tokenizer=expected_tokenizer,
+                             expected_corpora=expected_corpora)
+            if (old != previous.read_bytes() or
+                    broken != (current.read_bytes() if current.is_file() else None)):
+                raise RuntimeError('Drive pointer changed during recovery')
+            if broken is not None:
+                (drive_run/f'rejected-{uuid.uuid4().hex}.json').write_bytes(broken)
+            check_writer(drive_run, owner)
+            atomic_json(current, json.loads(old))
+            return result
+    finally:
+        lock(drive_run, release=True, owner=owner)
 
 
 def check_writer(drive_run, owner):

@@ -53,6 +53,16 @@ def test_colab_dataset_audit_exposes_license_version_and_split_provenance():
     assert source.index('smoke(20)') < source.index('ensure_full(WORK') < source.index('run_session(cfg, FULL')
 
 
+def test_rollback_is_disabled_by_default_and_validates_each_run_separately():
+    cells = code_cells()
+    assert "ROLL_BACK_DAMAGED_TRAINING = False" in cells[3]
+    assert "ROLL_BACK_DAMAGED_SMOKE = False" in cells[3]
+    for i, name, corpus in ((6, 'SMOKE_DRIVE', 'pilot'), (9, 'DRIVE_RUN', 'data')):
+        assert f"recover_previous({name}, WORK" in cells[i]
+        assert f"expected_tokenizer={corpus}.tokenizer.fingerprint" in cells[i]
+        assert f"'new': {corpus}.fingerprint" in cells[i]
+
+
 def test_colab_pins_dataset_and_generates_privately():
     cells = code_cells()
     for cell in cells:
@@ -65,7 +75,11 @@ def test_colab_pins_dataset_and_generates_privately():
     assert "'sampler': SAMPLER_PROTOCOL" in cells[-3]
     assert 'restore(BASE/' not in cells[5] and 'PARENT_SHA' not in cells[5]
     assert 'observe_checkpoint(RUN, DRIVE_RUN, corpus=data)' in cells[-2]
-    assert 'training_milestones(current, limit)' in cells[-2]
+    assert 'training_milestones(current, limit, batch_tokens=UPDATE_TOKENS)' in cells[-2]
+    assert 'observe_initial(DRIVE_RUN, WORK, cfg, data)' in cells[-2]
+    assert 'microbatch=MAIN_MICROBATCH' in cells[-2]
+    assert 'compile_model=MAIN_COMPILE_MODEL' in cells[-2]
+    assert 'pin_milestone=True' in cells[-2]
     assert "initialization': 'from-scratch'" in cells[-3]
     assert 'limit = one_pass if MAX_TRAIN_TOKENS is None else int(MAX_TRAIN_TOKENS)' in cells[-3]
     assert 'warmup_tokens=warmup' in cells[-3] and 'cooldown_start=limit-cooldown' in cells[-3]
@@ -86,6 +100,30 @@ def test_compile_is_enabled_only_for_measured_colab_gpu_precision_pairs():
     assert "str(torch.__version__) == '2.14.1+cu130'" in source
     assert "PRECISION == 'bf16'" in source
     assert "PRECISION in ('bf16', 'fp16')" in source
+
+
+@pytest.mark.parametrize("name,version,precision,expected", [
+    ("NVIDIA A100-SXM4-40GB", "2.14.1+cu130", "bf16", (16, True)),
+    ("NVIDIA A100-SXM4-40GB", "2.14.1+cu130", "fp16", (8, False)),
+    ("NVIDIA A100-SXM4-40GB", "2.10.0+cu128", "bf16", (8, False)),
+    ("NVIDIA L4", "2.14.1+cu130", "bf16", (8, True)),
+    ("unknown", "2.14.1+cu130", "bf16", (8, False)),
+])
+def test_main_runtime_profile_keeps_smoke_cost_and_batch_fixed(name, version, precision, expected):
+    from types import SimpleNamespace
+
+    source = code_cells()[5]
+    knobs = source[source.index('COMPILE_MODEL ='):source.index("cfg = json.loads")]
+    ns = dict(device=SimpleNamespace(name=name, total_memory=40*2**30),
+              torch=SimpleNamespace(__version__=version), PRECISION=precision,
+              native_bf16=True, SEQ_LEN=1024, LONG_SEQ_LEN=2048)
+    exec(knobs, ns)
+    assert ns['MICROBATCH'] == 8 and ns['UPDATE_TOKENS'] == 32768
+    assert (ns['MAIN_MICROBATCH'], ns['MAIN_COMPILE_MODEL']) == expected
+    for context in (1024, 2048):
+        assert ns['MAIN_ACCUMULATION'][context] * context * ns['MAIN_MICROBATCH'] == 32768
+    if "A100" in name:
+        assert ns['COMPILE_MODEL'] is False
 
 
 def test_colab_keeps_map44_scientific_context_and_optimizer_batch():
@@ -149,6 +187,12 @@ def test_observation_points_resume_at_the_next_distinct_token_target():
     assert list(training_milestones(0, 20_000_000)) == [10_000_000, 20_000_000]
     assert list(training_milestones(100_000_000, 1_000_000_000)) == [500_000_000, 1_000_000_000]
     assert list(training_milestones(500_000_000, 500_000_000)) == []
+    aligned = list(training_milestones(0, 100_000_001, batch_tokens=32768))
+    assert aligned == [306*32768, 1526*32768, 100_000_001]
+    assert list(training_milestones(aligned[0], 100_000_001, batch_tokens=32768)) == aligned[1:]
+    assert list(training_milestones(9_999_999, 10_000_001, batch_tokens=32768)) == [10_000_001]
+    with pytest.raises(ValueError):
+        list(training_milestones(0, 10_000_001, batch_tokens=0))
 
 
 def test_verified_partition_cleanup_failure_keeps_the_corpus_usable(tmp_path, monkeypatch, capsys):

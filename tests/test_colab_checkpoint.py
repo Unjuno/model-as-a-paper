@@ -65,6 +65,73 @@ def test_snapshot_retention_keeps_initial_current_and_previous(tmp_path):
     assert restore(drive, tmp_path/'final-restore') == final_metadata
 
 
+def test_pinned_observation_survives_pruning_and_requires_current_snapshot(tmp_path):
+    from scripts.colab_checkpoint import pin_observation
+
+    drive = tmp_path/'drive'
+    first = tmp_path/'first'
+    build_run(first)
+    owner = lock(drive)
+    saved = snapshot(first, drive, owner=owner)
+    name = pin_observation(drive, saved, owner=owner)
+    assert name == 'milestone-30.json'
+    for i in (4, 5, 6):
+        local = tmp_path/str(i)
+        build_run(local, steps=i, tokens=10*i)
+        snapshot(local, drive, owner=owner)
+    with pytest.raises(ValueError, match='differ'):
+        pin_observation(drive, saved, owner=owner)
+    assert restore(drive, tmp_path/'pinned', pointer_name=name) == saved
+    assert restore(drive, tmp_path/'latest')['tokens'] == 60
+    with pytest.raises(ValueError, match='unknown'):
+        restore(drive, tmp_path/'bad', pointer_name='milestone-30.json/../committed.json')
+    lock(drive, release=True, owner=owner)
+    with pytest.raises(RuntimeError, match='ownership'):
+        pin_observation(drive, saved, owner=owner)
+
+
+@pytest.mark.parametrize("damage", ["missing", "torn", "weights", "metrics"])
+def test_restore_preceding_generation_requires_verified_data_and_damaged_current(tmp_path, damage):
+    from scripts.colab_checkpoint import recover_previous
+    drive, work = tmp_path/'drive', tmp_path/'scratch'
+    first, second = tmp_path/'a', tmp_path/'b'
+    build_run(first)
+    build_run(second, steps=7, tokens=70)
+    older = snapshot(first, drive)
+    good = (drive/'committed.json').read_bytes()
+    saved = snapshot(second, drive)
+    current = drive/'committed.json'
+    assert restore(drive, work/'earlier', pointer_name='previous-committed.json') == older
+    expected = dict(expected_config=older['train_config'], expected_tokenizer='tok',
+                    expected_corpora=older['corpora'])
+    with pytest.raises(ValueError, match='still valid'):
+        recover_previous(drive, work, **expected)
+    assert restore(drive, work/'still-latest') == saved
+    latest_dir = drive/json.loads(current.read_text())['directory']
+    if damage == 'missing':
+        current.unlink()
+    elif damage == 'torn':
+        current.write_text('{')
+    elif damage == 'weights':
+        (latest_dir/saved['file']).write_bytes(b'incomplete')
+    else:
+        (latest_dir/'metrics.jsonl').write_bytes(b'incomplete')
+    damaged = current.read_bytes() if current.exists() else None
+    with pytest.raises(ValueError, match='tokenizer'):
+        recover_previous(drive, work, **(expected | {'expected_tokenizer':'other'}))
+    assert (current.read_bytes() if current.exists() else None) == damaged
+    lock(drive)
+    with pytest.raises(RuntimeError, match='training lock'):
+        recover_previous(drive, work, **expected)
+    lock(drive, release=True)
+    assert recover_previous(drive, work, **expected) == older
+    assert json.loads(current.read_bytes()) == json.loads(good)
+    assert restore(drive, work/'recovered') == older
+    assert latest_dir.is_dir()
+    if damaged is not None:
+        assert [p.read_bytes() for p in drive.glob('rejected-*.json')] == [damaged]
+
+
 @pytest.mark.parametrize('damage', ['delete', 'truncate'])
 def test_restore_rejects_damaged_committed_metrics_before_adopting_weights(tmp_path, damage):
     source, drive, restored = (tmp_path/name for name in ('source', 'drive', 'restored'))
@@ -223,7 +290,7 @@ def test_interrupted_pointer_commit_preserves_previous_drive_checkpoint(tmp_path
     pointer_before = (drive/'committed.json').read_bytes()
     original_replace = helper.os.replace
     def fail_pointer(source, destination):
-        if str(destination).endswith('committed.json'):
+        if helper.Path(destination).name == 'committed.json':
             raise OSError('injected Drive pointer interruption')
         return original_replace(source, destination)
     monkeypatch.setattr(helper.os, 'replace', fail_pointer)

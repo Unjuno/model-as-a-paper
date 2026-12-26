@@ -12,22 +12,40 @@ import torch
 from model_as_a_paper.data import Corpus, WindowDataset
 from model_as_a_paper.readiness import metrics_summary
 from model_as_a_paper.training import TrainConfig, atomic_json, evaluate, read_checkpoint, train
-from scripts.colab_checkpoint import check_writer, lock, restore, snapshot
+from scripts.colab_checkpoint import check_writer, lock, pin_observation, restore, snapshot
 from scripts.colab_paper_data import require_approved
 
 
-def training_milestones(start, limit):
-    if start < 0 or limit <= 0:
+def training_milestones(start, limit, *, batch_tokens=1):
+    """Observe on real optimizer boundaries, shortening only the last update."""
+    if start < 0 or limit <= 0 or type(batch_tokens) is not int or batch_tokens < 1:
         raise ValueError("invalid token range")
     early = (10_000_000, 50_000_000, 100_000_000)
     interval = 500_000_000
-    for milestone in early:
-        if start < milestone < limit:
-            yield milestone
-    for milestone in range((start//interval+1)*interval, limit, interval):
-        yield milestone
+    from itertools import chain
+    last = start
+    for milestone in chain(early, range((start//interval+1)*interval, limit, interval)):
+        if last < milestone < limit:
+            step = (milestone - start + batch_tokens - 1) // batch_tokens
+            aligned = start + step * batch_tokens
+            if aligned < limit:
+                yield aligned
+                last = aligned
     if start < limit:
         yield limit
+
+
+def observe_initial(drive_run, work, config, corpus):
+    """Use the immutable zero-token snapshot and the same windows as later observations."""
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        initial = Path(folder)/"initial"
+        state = restore(drive_run, initial, pointer_name="initial.json",
+                        expected_config=TrainConfig(**config["training"]).to_dict(),
+                        expected_tokenizer=corpus.tokenizer.fingerprint,
+                        expected_corpora={"new": corpus.fingerprint, "replay": None})
+        if state["tokens"] or state["steps"]:
+            raise ValueError("baseline must be the initial checkpoint")
+        return observe_checkpoint(initial, drive_run, corpus=corpus)
 
 
 def observe_checkpoint(local, drive_run, *, corpus=None, windows=32, batch_size=4):
@@ -54,8 +72,9 @@ def observe_checkpoint(local, drive_run, *, corpus=None, windows=32, batch_size=
         if corpus is not None:
             result = evaluate(model, WindowDataset(corpus, "validation", seq_len), windows,
                               batch_size=batch_size, selection="spread")
-            if not math.isfinite(result["nll"]):
-                raise FloatingPointError("non-finite sampled validation NLL")
+            if (not math.isfinite(result["nll"]) or result["bpb"] is None
+                    or not math.isfinite(result["bpb"])):
+                raise FloatingPointError("non-finite sampled validation loss")
             latest_validation = dict(tokens=tokens, validation_nll=result["nll"],
                                      validation_windows=result["windows"], selection="spread",
                                      validation_bpb=result["bpb"], total_windows=result["total_windows"],
@@ -69,9 +88,12 @@ def observe_checkpoint(local, drive_run, *, corpus=None, windows=32, batch_size=
                       sampled_validation=latest_validation, samples=samples)
         atomic_json(output, report)
     repeated = [s["repeated_fourgram_fraction"] for s in report["samples"]]
+    blank = sum(not s["text"].strip() for s in report["samples"])
     return dict(tokens=report["tokens"], private_file=output.name, validation=report["sampled_validation"],
                 repeated_fourgram_fractions=repeated,
-                collapse_alert=any(value is None or value >= 0.5 for value in repeated),
+                longest_same_token_runs=[s["longest_same_token_run"] for s in report["samples"]],
+                blank_outputs=blank,
+                collapse_alert=bool(blank) or not repeated or any(value is None or value >= 0.5 for value in repeated),
                 invalid_utf8=sum(s.get("utf8_valid") is False for s in report["samples"]))
 
 
@@ -114,7 +136,8 @@ def discard_local_copy(local, drive_run, work):
 
 
 def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
-                microbatch, checkpoint_steps, drive_interval, step_limit=None, compile_model=False):
+                microbatch, checkpoint_steps, drive_interval, step_limit=None, compile_model=False,
+                pin_milestone=False, on_evaluation=None):
     if not torch.cuda.is_available() or not torch.version.cuda:
         raise RuntimeError("a CUDA GPU is required before training")
     if min(token_limit, seconds, microbatch, checkpoint_steps, drive_interval) <= 0:
@@ -137,6 +160,11 @@ def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
         local = Path(tempfile.mkdtemp(prefix="colab-session-", dir=work))/"run"
         pointer = drive_run/"committed.json"
         resume = pointer.is_file()
+        if not resume and any((drive_run/name).exists() for name in ("initial.json", "previous-committed.json")):
+            raise ValueError("missing committed.json in an existing run, check Drive sync before recovery")
+        if not resume and (any(drive_run.glob("milestone-*.json")) or any(
+                not p.name.startswith("snapshot-step-000000000-") for p in drive_run.glob("snapshot-step-*"))):
+            raise ValueError("missing committed.json with existing snapshots, refusing to reinitialize")
         prior = restore(drive_run, local, **expected) if resume else None
         before = prior["tokens"] if prior else 0
         initial_pointer = drive_run/"initial.json"
@@ -159,12 +187,14 @@ def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
             result = train(config, data, local, steps=step_limit or token_limit-before, token_limit=token_limit,
                            seconds=remaining, device="cuda", resume=resume, init_from=None if resume else parent,
                            micro_batch_size=microbatch, checkpoint_steps=checkpoint_steps,
-                           compile_model=compile_model, on_save=publish_if_due)
+                           compile_model=compile_model, on_save=publish_if_due, on_evaluation=on_evaluation)
             saved = snapshot(local, drive_run, owner=owner)
             if saved["tokens"] != result["tokens"] or saved["steps"] != result["steps"]:
                 raise ValueError("Drive snapshot counters disagree with the completed run")
         else:
             saved = prior
+        if pin_milestone and saved["tokens"] == token_limit:
+            pin_observation(drive_run, saved, owner=owner)
         stats = metrics_summary(local) if saved["steps"] else {}
         log = local/"metrics.jsonl"
         rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.exists() else []

@@ -182,9 +182,9 @@ Drive上の保存は、一時ディレクトリへの全ファイルコピー、
 | T4 / FP16 | 2,048 | 8 | 31,595 | 7,814.7 MiB | 54.20 s |
 | T4 / FP16 | 2,048 | 16 | OOM | — | — |
 
-*L4の2,048/microbatch 16は先行する同一shapeのcompile済みkernel cacheを再利用したため、38.50秒等の初回compile時間とは直接比較できない。L4ではmicrobatch 16でもtokens/sが約0.4–1.0%低く、VRAMは約2倍。T4でも1,024の速度差は約0.4%でVRAMは約1.8倍、2,048/microbatch 16はOOM。そこでNotebookはmicrobatch 8を採り、gradient accumulationで有効batch 32,768を維持する。
+*L4の2,048/microbatch 16は先行する同一shapeのcompile済みkernel cacheを再利用したため、38.50秒等の初回compile時間とは直接比較できない。L4ではmicrobatch 16でもtokens/sが約0.4–1.0%低く、VRAMは約2倍。T4でも1,024の速度差は約0.4%でVRAMは約1.8倍、2,048/microbatch 16はOOM。当時のL4・T4設定ではmicrobatch 8を採り、gradient accumulationで有効batch 32,768を維持する。
 
-実測のstep rateを、50-shard v1から得た重複除外前train上限91,689,263,985 tokens、sequence switch 4億tokensに単純適用すると、ideal step timeはL4約15.22日、T4約33.56日。これは全コーパスの持続rateではなく、Drive転送・checkpoint・validation・test・session再接続・実際の近重複除外を含まない。Colab CLIは短い測定中、L4 sessionで一時的に2.73 compute units/hour・残高193.61 units、T4 sessionで1.32 units/hour・残高193.58 unitsを表示した。session停止後の最新残高は193.47 units。短時間のrate表示は変動するため長期請求額を保証しないが、表示rateが続けば現在残高で一巡計画を賄えない。追加購入はしていない。実際の残量・GPU割当・時間上限は変動する。
+実測のstep rateを、50-shard v1から得た重複除外前train上限91,689,263,985 tokens、sequence switch 4億tokensに単純適用すると、ideal step timeはL4約15.22日、T4約33.56日。これは全コーパスの持続rateではなく、Drive転送・checkpoint・validation・test・session再接続・実際の近重複除外を含まない。採用条件を固定したA100の計測は[学習計画と比較基準](PAPER_TRAINING_PLAN.md)の冒頭に記録した。
 
 測定条件と各値は[L4 JSON](l4_production_shape_bench.json)および[T4 JSON](t4_production_shape_bench.json)に保存した。これらの短いperformance-only runは全コーパス学習の品質評価ではない。Notebookの初期sequence scheduleと有効batchは`configs/map44.json`に戻し、短い旧pilot向け512/4,096条件を本学習に流用しない。
 

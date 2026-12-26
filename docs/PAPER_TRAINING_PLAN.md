@@ -2,7 +2,36 @@
 
 目標は、論文の書き出しに続けて、主題が一貫した本文・段落・節を生成すること。MAP-44Mの44,577,280パラメータを維持し、学習信号は論文本文の次トークン予測とする。
 
-## どこまで学習できたか
+## 2026-12-26　A100での動作確認と本学習の条件
+
+固定した全50シャードの本文審査後に、明示ライセンスを確認した657,912本を採用した。未確認の法定例外候補2,081,672本は監査台帳に残した。学習・検証・テストは論文単位で分け、保留分を学習に使わない。原論文の版を特定できない行は版不明のままとした。
+
+| 分割 | 論文数 | 開始記号を除く予測対象 |
+| --- | ---: | ---: |
+| 学習 | 592,448 | 25,125,842,579 |
+| 検証 | 32,757 | 1,395,767,423 |
+| テスト | 32,707 | 1,385,844,853 |
+
+**動作確認**には上記から固定抽出した298本だけを使った。学習200本、検証48本、テスト50本で、旧216本の試験とは別の実験である。Colabで `36e23a5594b4121ca58c961d0416f54327ba6c3c`、NVIDIA A100-SXM4-40GB、PyTorch 2.14.1+cu130、CUDA 13.0、BF16、seed 17、学習率上限0.0006、1,024位置、microbatch 8、32,768予測対象/更新を使用した。モデルの固有パラメータは44,577,280。
+
+- 初期状態を保存し、10更新で327,680トークン。Driveから別の作業ディレクトリへ復元し、通算20更新で655,360トークン。Google側でも初期・10・20更新のチェックポイントのSHA-256を確認した。
+- 学習損失は1、10、20更新で9.85569、7.82689、7.47423。全更新の損失と勾配ノルムは有限。重みの変化とAdamWの更新回数を確認。更新速度の中央値は114,537トークン/秒、ピーク割当は5,329 MiB。Drive入出力を含む各区間は13,238、9,810トークン/秒だった。
+- 同じ初期条件から20更新を連続実行した比較で、サンプラー位置と処理量、学習率は一致した。最大絶対差は学習損失で6.96×10⁻⁵、勾配ノルムで0.00284、重みで2.18×10⁻⁵。GPUのビット単位の一致は確認できなかった。
+- 全48本の動作確認用validation（1,354窓、1,364,743予測対象）で初期状態から20更新までのNLLは9.86796 → 7.30500、BPBは5.99832 → 4.44035。テストは未使用。
+- 要旨・導入・方法・考察の固定した4つの書き出しで、20更新後のgreedy出力は全4件が空白のみで、同一トークンが192回続いた。greedyの4-gram反復率は約99.47%。温度0.8では各15.34%で、同じトークンが最長16回続いた。この時点の生成品質は不合格。損失低下だけで論文生成能力や崩壊原因は判定できない。
+
+**速度の測定**では毎回同じ初期条件から始め、文脈長を固定して2更新の準備後に8更新の中央値を比較した。コンパイル後はさらに各80更新の所要時間も測定した。速度の単位は予測対象トークン/秒。表のVRAMはPyTorchのピーク割当である。
+
+| 文脈長 | 通常実行 8 | 通常実行 16 | コンパイル 16 | コンパイル後80更新の総処理量÷時間 | 同80更新のVRAM |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 114,451 | 137,648 | 258,928 | 256,287 | 7,811 MiB |
+| 2,048 | 132,693 | 141,381 | 254,333 | 252,391 | 14,596 MiB |
+
+A100のコンパイル時の初回更新は各75.5秒、87.2秒だった。短い試験は通常実行とし、上記の実測環境での本学習はmicrobatch 16とコンパイルを既定にした。文脈長は最初の4億トークンまで1,024、それ以降は2,048。更新だけで1巡約27.6時間という値は短期測定からの外挿であり、初回コンパイル・コーパス読込・Drive保存・評価・再接続は含まない。
+
+本学習は独立した初期重みで開始する。初期と各観測時点で同じ32検証窓の損失と、2つの温度での反復・空白・UTF-8の妥当性を比較する。検証用サンプルの改善は全検証・テストの代用にはならない。生成文と重みは非共有のDriveに保存する。
+
+## 以前の216本での予備実験
 
 既存のColab実験は `secemp9/arxiv-complete` の `sample` から選んだ216本を使った。trainは196本で1回分の予測対象は7,898,907トークン。10万トークンの保存点を復元し、Tesla T4で1,000万トークンまで実際に更新した。ログは2,442更新で累積数と連続し、全学習損失と勾配ノルムは有限。最初と最後の各100更新の平均学習損失は7.5711と2.6814だった。更新時の速度の中央値は5,474トークン/秒、PyTorchで計測したピークGPUメモリは1,213.3 MiB。Drive転送を含む運転全体の速度は今後の実測対象とする。
 
@@ -79,7 +108,7 @@
 
 権利台帳の候補区分は明示ライセンス657,912本、日本法30条の4候補2,081,672本。後者は適用確定ではなく、取得場所・目的・市場影響等の個別法的判断を代替しない。ライセンス表示の細目と注意点は上表を参照。重み・原文・生成例は私有Driveに留める。
 
-この確定train量を短期pilotの本番shape速度で単純換算すると、L4/BF16 69,672 tokens/sで約365 GPU時間（15.2日）、T4/FP16 31,595 tokens/sで約800 GPU時間（33.3日）。実際のColab使用可能残高は直近193.39 CUで、直近測定のL4 2.73 CU/hまたはT4 1.32 CU/hを当てはめても約70.8時間/146.5時間分である。一巡分に足りず、全量runの期限・完了を約束できない。これらは270-paper・短時間測定による計画値で、長期持続速度、Drive I/O、セッション間隔、評価時間、割当を含まない。追加CUは購入していない。まずDriveを正しくmountし、全件 corpusのDrive保存・復元試験に合格してからGPUを割り当てる。限られた枠では初期checkpointから再開可能に学習し、各区間でloss・validation・節別生成の崩壊を確認し、残りCU・validation推移・実測tokens/sに基づいて次区間を決める。枠が尽きた場合は到達token数と未達の一巡を報告し、学習完了とは扱わない。
+当時の全件候補に対し270本の試験で測った速度を当てはめると、L4/BF16で約365時間、T4/FP16で約800時間だった。これらは全件候補に対する旧試算である。現在の採用範囲とA100での実測は冒頭を参照。
 
 ## 非商用研究における採用根拠
 
@@ -143,7 +172,7 @@ python -m scripts.review_research_partitions --inventory "artifacts/paper-text/$
 
 Notebookのsource pin `7c87b0c73fae0f047b6924105ea7b5134d6c2dc6`でT4、FP16、4,096 targets/updateのeager/compileを同一ABBA条件で測定した。GPU fused AdamWを両条件に適用し、compileは42,794 tokens/s、eagerは29,273 tokens/sだった。約46.2%の短期速度差により、重複隔離前の91.69B train target上限を単純換算した理想step時間は24.8日まで下がる。これは全コーパスの持続速度ではなく、checkpoint/validation/Drive転送を含まず、全件pack監査とCU残高も未確定なので全量runの完了保証ではない。設定詳細とABBA各runは[OPTIMIZATION.md](OPTIMIZATION.md)に記録した。実測の差分をNotebook既定に反映したが、全コーパスでのloss/継続生成品質はまだ未検証である。
 
-2026-12-05に本番予定のsequence length 1,024→2,048、32,768 tokens/updateでL4/BF16とT4/FP16を再測定した。microbatch 8/16の速度はほぼ同じで、16はVRAMを大きく増やし、T4では長文脈でOOMになったためNotebookは8を採用する。有効batchはgradient accumulationで保ち、短いpilot向けの512/4,096条件を本学習に使わない。v1の重複隔離前上限へこの速度を単純適用した理想step時間はL4約15.2日、T4約33.6日。短時間のColab表示はL4で2.73 units/hour・残高193.61 units、T4で1.32 units/hour・残高193.58 unitsで、測定終了後残高は193.47 unitsだった。この残高で一巡を賄える保証はない。追加compute unitの購入はしていない。各測定と制限は[本番shape測定](OPTIMIZATION.md)に記録した。これらは270-paper train-only pilotの速度測定であり、全コーパスの学習品質・Drive込みの速度・完了時間を示すものではない。
+2026-12-05に本番予定のsequence length 1,024→2,048、32,768 tokens/updateでL4/BF16とT4/FP16を再測定した。microbatch 8/16の速度はほぼ同じで、16はVRAMを大きく増やし、T4では長文脈でOOMになったため当時のNotebookは8を採用した。有効batchはgradient accumulationで保ち、短いpilot向けの512/4,096条件を本学習に使わない。v1の重複隔離前上限へこの速度を単純適用した理想step時間はL4約15.2日、T4約33.6日。各測定と制限は[本番shape測定](OPTIMIZATION.md)に記録した。これらは270-paper train-only pilotの速度測定であり、全コーパスの学習品質・Drive込みの速度・完了時間を示すものではない。
 
 ## 2026-12-05: 全コーパス転送・Colab監査の実行記録
 
@@ -153,7 +182,7 @@ T4上のfull-corpus verifierは、本文prefix・split件数・論文グルー�
 
 Google Drive APIコネクタから、以前の別runで保存済みの1,000万token pilot checkpoint（SHA-256 `38ab3a2af87179daf1d6572a4c125319c34ea1bb408cb6aa5842ab8e5adda879`）とmetadataを読み出せることは確認済み。このpilotは全コーパスrunの初期重み・学習結果ではない。今回のColab T4では`drive.mount('/content/drive')`の認証承認後もcredential propagationがHTTP 400となり、読み取り専用probeで`/content/drive/MyDrive`が存在しないことを確認した。アカウント選択画面でCLIのGoogleアカウントを明示選択した1回のsetup retryも同じ結果だった。Colab CLI 0.8.0のmount経路ではDrive FUSE保存・復元を検証できていないため、今回の全コーパスについてDrive checkpointは未作成である。これ以上の同一mount再試行はしていない。
 
-本学習は開始していない。直近のT4残高は177.23 CU、使用率1.32 CU/h。事前の短期pilot計測31,595 train target/sを91,289,511,599 train target一巡に単純適用すると約800時間で、現在残高だけでは一巡できない。これは実測の全コーパスrun時間ではなく、Drive I/O・validation・切断の余裕を含まない下限的な速度外挿である。Driveのマウントまたは同等の安全な保存経路と必要compute枠を確保し、実コーパス再開checkpointの往復試験を通すまで学習を開始しない。実学習loss、全validation/test、続き生成、学習後の保存・再開は未測定である。
+この時点での本学習は未開始。全件候補の一巡に対するT4での旧試算は約800時間であり、Drive転送・検証・再接続を含まない。
 
 ### 2026-12-05: GPU Control runの照合
 
@@ -167,11 +196,11 @@ Drive FUSEを使わないColab native auth + Drive APIの実行可否を調べ�
 
 ### 2026-12-05 23:25 JST: ADC認証とColab/Driveの現状
 
-過去にユーザーが完了したGoogle ADC認証を使い、WSLから`colab --auth=adc sessions`を実行した。Googleログインの再入力なしで応答し、active sessionは0件だった。同じ認証方式の`colab --auth=adc usage`は残高177.12 compute units、使用率0.00/hour、active assignments 0を返した。既定のColab CLI認証は暗号化keyringのパスワード入力を要求するため中断し、パスワードを取得・記録していない。GPU Control経由は別系統で、Sites側`GOOGLE_COLAB_OAUTH_NOT_CONFIGURED`により未接続のまま。
+過去にユーザーが完了したGoogle ADC認証を使い、WSLから`colab --auth=adc sessions`を実行した。Googleログインの再入力なしで応答し、active sessionは0件だった。同じ認証方式の`colab --auth=adc usage`は使用率0.00/hour、active assignments 0を返した。既定のColab CLI認証は暗号化keyringのパスワード入力を要求するため中断し、パスワードを取得・記録していない。GPU Control経由は別系統で、Sites側`GOOGLE_COLAB_OAUTH_NOT_CONFIGURED`により未接続のまま。
 
 Google Driveコネクタでは`MAP44M/full-corpus-run-20261205`が空と確認した。`paper-text-cee89483`にはmanifestと約16.8 MBの転送probeしかなく、203 GBの全token blockや本番checkpointはDriveに存在しない。Google Driveアカウント接続済みという事実だけでは、Colabランタイム内のDrive API資格情報を検証できない。
 
-したがってGPUは起動していない。推定一巡時間（L4約365 GPU時間、T4約800 GPU時間）に比べ、現在の残高を過去の短時間使用率で換算した上限はL4約65時間、T4約134時間で、一巡には足りない。枠の外挿だけで実行時間を保証しない。GPUを使う前にColab CPU上で[Drive API診断Notebook](../notebooks/drive_api_probe.ipynb)を実行し、表示されるアカウントをセル内で確認して、1 MiBファイルのupload/download/SHA-256照合と削除が成功する必要がある。これが成功しても大容量データ転送、random-read性能、checkpoint復元の別試験が残る。ユーザーがColab UIでこのNotebookを一度実行するまで、そのruntime固有の認証処理は完了扱いにしない。
+この診断ではGPUを起動していない。当時の課題は[Drive API診断Notebook](../notebooks/drive_api_probe.ipynb)での転送とSHA-256照合、大容量データの読込とチェックポイント復元だった。
 
 Colab CLIのCPU-only `run`で同じ認証関数を試したが、`google.colab.auth.authenticate_user()`が対話UIを待ち、180秒間kernel出力がなくTimeoutErrorとなった。CLIは作成したCPU sessionを自動停止した。Drive API処理へ到達する前の停止であり、Google Driveへの書込みはない。このCLI実行経路で対話認証を代替できないことを確認したため、同じ経路は再試行しない。
 
@@ -188,7 +217,7 @@ Colab CLIのCPU-only `run`で同じ認証関数を試したが、`google.colab.a
 
 ### 2026-12-06: Colabでの実行再開
 
-ユーザーの指示に従い、GPU Controlではなく実際のGoogle Colabで `notebooks/train_colab.ipynb` を開いた。Colabアカウント表示は `jnyatkysk@gmail.com`。ランタイム設定で既定選択のTesla T4を保存して接続したが、Colabは「GPUを使用するバックエンドは利用できません」と返した。CPUへ切り替える選択はせず、学習セルは開始していない。したがってGPU実測値、loss、tokens/s、VRAM、本学習は未取得。
+ユーザーの指示に従い、GPU Controlではなく実際のGoogle Colabで `notebooks/train_colab.ipynb` を開いた。Colabのアカウントを画面で確認した。ランタイム設定で既定選択のTesla T4を保存して接続したが、Colabは「GPUを使用するバックエンドは利用できません」と返した。CPUへ切り替える選択はせず、学習セルは開始していない。したがってGPU実測値、loss、tokens/s、VRAM、本学習は未取得。
 
 同じColab UIで `drive.mount('/content/drive')` のセルを実行したが、認証後に `ValueError: mount failed` となった。直前のDrive API 1 MiB read/write PASSとは別経路であり、このDrive FUSE失敗後も大容量のコーパス・checkpoint保存や復元は未検証。GPU Controlは使用していない。GPU allocationとFUSEのいずれも現在の実行を阻んでいるため、同条件の再試行は行っていない。
 
