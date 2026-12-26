@@ -8,6 +8,19 @@
 4. 50シャードにわたる小規模データを監査する。モデルは44,577,280パラメータ。10回更新してDriveへ保存し、新しい一時ディレクトリに復元して通算20回まで更新する。初期重みとの差、AdamWの更新数、処理済みトークン数、損失・勾配の有限性とVRAMを検査する。同じGPU・PyTorch・設定で完了済みなら `session_updates` は0となり、今回の速度は空欄になる。
 5. 本学習セルは独立した初期重みを使う。旧216本の試験・動作確認の重みは保持する。既定の上限は採用train内で各論文の先頭記号を除く全予測位置を1巡した数。Driveへの確定後に停止し、同条件で続けられる。Colabの割当状況や利用枠により複数セッションを要する。
 
+## 既存セッションと計算ユニットの確認
+
+ブラウザーだけで実行できる。別のNotebookも使っている場合は、接続前に「ランタイム」から「セッションの管理」を開く。既に公式Colab CLIで同じGoogleアカウントのADC認証を済ませていれば、WSLのUbuntu側でも次の2行で確認できる。いずれも新しいVMを起動しない。
+
+```bash
+colab --auth=adc sessions
+colab --auth=adc usage
+```
+
+`sessions` はアカウントの割り当て、`usage` は残量と消費速度を表示する。`status` はそのCLIが追跡するセッションの表示に限られる。実際に `status` が空でも `sessions` でGPUが1件見つかった。詳細は[公式CLIのセッション管理](https://github.com/googlecolab/google-colab-cli/blob/main/docs/01_session_management.md)を参照。
+
+「Too many sessions」が出た場合はほかの処理の完了を待つ。用途不明のセッションを一括終了したり、ロックを解除したりしない。残り時間は残量を時間あたりの消費量で割って見積もり、保存・評価・切断にかかる分を差し引く。今回の実行時間だけを短くする場合は、設定セルの `MAX_RUNTIME_SECONDS` を秒単位で指定し、`MAX_TRAIN_TOKENS` は維持する。実行時間の上限は学習ループに適用される。Drive同期や最終評価を含む料金上限にはならない。保存確認後は自分のランタイムを切断して削除する。[利用制限とGPUの割り当ては変動する](https://research.google.com/colaboratory/faq.html)。
+
 ## 対象データと事前準備
 
 `secemp9/arxiv-complete` の `cee894837962fede5612cccf2a4c7cacf49b4c3a` に固定し、対象は `paper_text` のみ。元のTeXソースやPDFを取得せず、本文中のLaTeX構造を保持する。全件の監査と採用判定を分け、確認済みの明示ライセンスと論文別の根拠を使用する。arXivへの配布許諾や法定例外の候補だけでは採用しない。版情報の欠落、完全一致と類似判定の限界は[監査記録](PAPER_TRAINING_PLAN.md)を参照。
