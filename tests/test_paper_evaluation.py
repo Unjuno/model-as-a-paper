@@ -9,6 +9,40 @@ from scripts import evaluate_paper_continuations as comparison
 from test_training import build, config
 
 
+@pytest.mark.parametrize("interrupted", [31, 32, 33])
+def test_resume_after_interrupted_evaluation_write(tmp_path, monkeypatch, interrupted):
+    records = [dict(split="validation", paper_id=str(i), start=i*5, end=i*5+5)
+               for i in range(35)]
+    corpus = SimpleNamespace(records=records)
+    monkeypatch.setattr(comparison, "WindowDataset", lambda *_: range(35))
+    monkeypatch.setattr(comparison, "PaperWindows", lambda dataset, start, end, pid: int(pid))
+    calls = []
+
+    def score(model, index, batch_size):
+        calls.append(index)
+        return dict(targets=4, windows=1, content_bytes=5, nll=index+1, bpb=index+2)
+
+    monkeypatch.setattr(comparison, "evaluate", score)
+    expected = comparison.score_split(None, corpus, "validation", 16)
+    calls.clear()
+    publish = comparison.atomic_json
+
+    def disconnect(path, rows):
+        if calls[-1] == interrupted:
+            raise OSError("Drive disconnected before commit")
+        publish(path, rows)
+
+    monkeypatch.setattr(comparison, "atomic_json", disconnect)
+    with pytest.raises(OSError, match="Drive disconnected"):
+        comparison.score_split(None, corpus, "validation", 16, progress=tmp_path)
+    assert calls == list(range(interrupted+1))
+    calls.clear()
+    monkeypatch.setattr(comparison, "atomic_json", publish)
+    resumed = comparison.score_split(None, corpus, "validation", 16, progress=tmp_path)
+    assert calls == list(range(interrupted, 35))
+    assert resumed == expected
+
+
 def test_aggregated_paper_scores_cover_every_target(tmp_path, monkeypatch):
     corpus = Corpus(build(tmp_path))
     model = PaperLM(ModelConfig(**config()["model"]))
