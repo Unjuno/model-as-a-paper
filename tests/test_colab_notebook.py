@@ -265,3 +265,36 @@ def test_parallel_shard_worker_commits_receipt_only_after_all_verified_files(tmp
     assert all((part/name).is_file() for name in ('tokens.bin', 'records.parquet',
                                                    'body-stats.parquet', 'body-census.json', 'receipt.json'))
     assert install_order[-1] == 'receipt.json'
+
+
+@pytest.mark.parametrize('fault', ['clean', 'short', 'replacement', 'missing', 'duplicate', 'mismatch', 'nan', 'blank'])
+def test_validation_screen_requires_complete_scorable_passages(fault):
+    from collections import defaultdict
+    from statistics import median
+    from textwrap import dedent
+    import math
+
+    rows = [dict(section=s, temperature=t, paper_id=str(i), generated_tokens=192,
+                 generated_text='Valid continuation', generated_4gram=0.1)
+            for s in ('abstract', 'introduction', 'methods', 'discussion')
+            for t in (0.0, 0.8) for i in range(3)]
+    if fault == 'short':
+        rows[0].update(generated_tokens=2, generated_4gram=None)
+    elif fault == 'replacement':
+        rows[0]['generated_text'] += '\ufffd'
+    elif fault == 'missing':
+        rows.pop()
+    elif fault == 'duplicate':
+        rows[0] = rows[1].copy()
+    elif fault == 'mismatch':
+        rows[0]['paper_id'] = 'different'
+    elif fault == 'nan':
+        rows[0]['generated_4gram'] = float('nan')
+    elif fault == 'blank':
+        rows[0]['generated_text'] = ' '
+    source = code_cells()[-1]
+    screen = source[source.index('    rows = paired_report'):source.index("    print({'full_validation'")]
+    env = dict(paired_report={'later': {'rows': rows}}, initial=dict(nll=2, bpb=2),
+               candidate=dict(nll=1, bpb=1), defaultdict=defaultdict, median=median, math=math)
+    exec(dedent(screen), env)
+    assert env['validation_gate_passed'] is (fault == 'clean')
