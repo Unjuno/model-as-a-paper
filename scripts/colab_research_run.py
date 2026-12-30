@@ -137,7 +137,7 @@ def discard_local_copy(local, drive_run, work):
 
 def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
                 microbatch, checkpoint_steps, drive_interval, step_limit=None, compile_model=False,
-                pin_milestone=False, on_evaluation=None):
+                pin_milestone=False, on_evaluation=None, expected_checkpoint=None):
     if not torch.cuda.is_available() or not torch.version.cuda:
         raise RuntimeError("a CUDA GPU is required before training")
     if min(token_limit, seconds, microbatch, checkpoint_steps, drive_interval) <= 0:
@@ -167,6 +167,8 @@ def run_session(config, data, drive_run, work, *, parent, token_limit, seconds,
             raise ValueError("missing committed.json with existing snapshots, refusing to reinitialize")
         prior = restore(drive_run, local, **expected) if resume else None
         before = prior["tokens"] if prior else 0
+        if expected_checkpoint is not None and (before, prior["sha256"] if resume else None) != expected_checkpoint:
+            raise ValueError("checkpoint changed since preflight, verify Drive and rerun the audit")
         initial_pointer = drive_run/"initial.json"
         if resume and before == 0 and not initial_pointer.exists():
             atomic_json(initial_pointer, json.loads(pointer.read_text()))

@@ -57,8 +57,16 @@ def test_notebook_session_persists_initial_and_resumes_into_a_fresh_directory(tm
     monkeypatch.setattr(colab, "Corpus", wrapper_corpus)
     monkeypatch.setattr(colab, "train", cpu_train)
     knobs = dict(parent=None, seconds=60, microbatch=1, checkpoint_steps=2, drive_interval=120)
+    # A Drive mount that appears empty must never silently reset a known run.
+    with pytest.raises(ValueError, match="checkpoint changed"):
+        colab.run_session(cfg, data, drive, work, token_limit=14, expected_checkpoint=(14, "0"*64), **knobs)
+    assert not (drive/"committed.json").exists()
     run1, a = colab.run_session(cfg, data, drive, work, token_limit=14, pin_milestone=True, **knobs)
-    run2, b = colab.run_session(cfg, data, drive, work, token_limit=35, **knobs)
+    for stale in [(14, "0"*64), (7, a["checkpoint_sha256"]), (0, None)]:
+        with pytest.raises(ValueError, match="checkpoint changed"):
+            colab.run_session(cfg, data, drive, work, token_limit=35, expected_checkpoint=stale, **knobs)
+    run2, b = colab.run_session(cfg, data, drive, work, token_limit=35,
+                                expected_checkpoint=(14, a["checkpoint_sha256"]), **knobs)
     assert run1 != run2 and a["restored_tokens"] == 0 and a["saved_tokens"] == 14
     assert b["restored_tokens"] == 14 and b["saved_tokens"] == 35
     assert b["session_updates"] == 3 and b["session_median_tokens_per_second"] > 0
