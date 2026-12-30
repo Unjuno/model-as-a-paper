@@ -298,3 +298,26 @@ def test_validation_screen_requires_complete_scorable_passages(fault):
                candidate=dict(nll=1, bpb=1), defaultdict=defaultdict, median=median, math=math)
     exec(dedent(screen), env)
     assert env['validation_gate_passed'] is (fault == 'clean')
+
+
+def test_main_checkpoint_position_is_pinned_across_milestones(tmp_path):
+    audit, main = code_cells()[-3:-1]
+    source = audit[audit.index('def checkpoint_position'):audit.index("print('再開位置")]
+    ns = dict(STORE=tmp_path, RUN_NAME='run', json=json, ROLL_BACK_DAMAGED_TRAINING=False)
+    exec(source, ns)
+    assert ns['expected_checkpoint'] == (0, None)
+    run = tmp_path/'run'
+    run.mkdir()
+    pointer = run/'committed.json'
+    pointer.write_text(json.dumps(dict(tokens=32768, sha256='a'*64)))
+    exec(source, ns)
+    assert ns['expected_checkpoint'] == (32768, 'a'*64)
+    pointer.write_text('{')
+    with pytest.raises(json.JSONDecodeError):
+        exec(source, ns)
+    ns['ROLL_BACK_DAMAGED_TRAINING'] = True
+    exec(source, ns)
+    assert ns['expected_checkpoint'] is None
+    assert "expected_checkpoint = (fixed['tokens'], fixed['sha256'])" in main
+    assert 'expected_checkpoint=expected_checkpoint' in main
+    assert "expected_checkpoint = (result['saved_tokens'], result['checkpoint_sha256'])" in main
