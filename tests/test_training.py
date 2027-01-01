@@ -89,12 +89,36 @@ def test_trainer_uses_fused_adamw_only_for_cuda(device, expected_fused, tmp_path
 
 def test_resume_bitwise_matches_uninterrupted_cpu_run(tmp_path):
     d = build(tmp_path); cfg = config()
+    cfg['training']['warmup_tokens'] = 128
     train(cfg, d, tmp_path/'full', steps=8, seconds=120, allow_test_data=True)
     train(cfg, d, tmp_path/'resumed', steps=3, seconds=120, allow_test_data=True)
     train(cfg, d, tmp_path/'resumed', steps=5, seconds=120, resume=True, allow_test_data=True)
     a = read_checkpoint(tmp_path/'full'); b = read_checkpoint(tmp_path/'resumed')
     assert a['counters'] == b['counters']
     assert a['counters']['tokens'] == 512
+
+    def logged_updates(run):
+        records = [json.loads(line) for line in (run/'metrics.jsonl').read_text().splitlines()]
+        return [(row['steps'], row['tokens'], row['loss'], row['learning_rate']) for row in records]
+
+    full_updates = logged_updates(tmp_path/'full')
+    assert len(full_updates) == 8
+    assert len({row[3] for row in full_updates}) > 1
+    assert full_updates == logged_updates(tmp_path/'resumed')
+    assert a['train_config'] == b['train_config']
+    assert a['optimizer']['param_groups'] == b['optimizer']['param_groups']
+    assert a['python_rng'] == b['python_rng']
+    assert torch.equal(a['torch_rng'], b['torch_rng'])
+    assert a['cuda_rng'] == b['cuda_rng'] == []
+    assert a['streams'].keys() == b['streams'].keys()
+    for name, stream in a['streams'].items():
+        other = b['streams'][name]
+        assert stream.keys() == other.keys()
+        for key, value in stream.items():
+            if isinstance(value, torch.Tensor):
+                assert torch.equal(value, other[key]), (name, key)
+            else:
+                assert value == other[key], (name, key)
     for name in a['model']:
         assert torch.equal(a['model'][name], b['model'][name]), name
     for k in a['optimizer']['state']:
