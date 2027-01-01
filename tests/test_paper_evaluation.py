@@ -106,3 +106,50 @@ def test_paired_passage_cannot_use_the_following_section_to_fill_a_short_referen
     assert passage(text, 'methods', ByteBPE()) is None
     assert comparison.repeated_fourgram_fraction([1]*8) == pytest.approx(.8)
     assert comparison.repeated_fourgram_fraction([1, 2, 3]) is None
+
+
+
+@pytest.mark.parametrize('seeds', [None, [17, 42]])
+def test_paired_passage_seed_cli_preserves_default_and_runs_greedy_once(tmp_path, monkeypatch, capsys, seeds):
+    import json
+    import sys
+    from scripts import compare_validation_passages as paired
+
+    output = tmp_path/'private.json'
+    prompt = 'private input'
+    text = 'private continuation'
+    calls = []
+    seed_calls = []
+    monkeypatch.setattr(paired, 'Corpus', lambda path: SimpleNamespace(fingerprint='corpus'))
+    monkeypatch.setattr(paired, 'select', lambda corpus: [('p', 'abstract', prompt, [1, 2, 3, 4])])
+    monkeypatch.setattr(paired, 'check_evaluation_corpus', lambda *args: None)
+    tok = SimpleNamespace(encode=lambda value: [1], eos_id=0)
+    monkeypatch.setattr(paired, 'load_model', lambda path, device: (
+        SimpleNamespace(cfg=SimpleNamespace(max_seq_len=512)), tok, {'_sha256': path.name}))
+    monkeypatch.setattr(paired.torch, 'manual_seed', seed_calls.append)
+    monkeypatch.setattr(paired.torch, 'set_num_threads', lambda value: None)
+
+    def generate(model, tokenizer, inputs, length, temperature, question):
+        assert inputs == prompt and length == 192 and not question
+        calls.append((temperature, seed_calls[-1]))
+        return dict(generated_ids=[1, 2, 3, 4], finished_eos=False, text=text)
+
+    monkeypatch.setattr(paired, 'generate', generate)
+    args = ['compare', '--earlier', 'first', '--later', 'last', '--corpus', 'corpus', '--output', str(output)]
+    if seeds:
+        args += ['--seeds', *map(str, seeds)]
+    monkeypatch.setattr(sys, 'argv', args)
+    paired.main()
+
+    report = json.loads(output.read_text(encoding='utf-8'))
+    assert calls == ([(0.0, 17)] + [(0.8, seed) for seed in (seeds or [17])])*2
+    assert report['earlier']['rows'] == report['later']['rows']
+    rows = report['earlier']['rows']
+    if seeds:
+        assert report['protocol'] == 'map44m-passage-v2' and report['seeds'] == seeds
+        assert [row['seed'] for row in rows] == [None, *seeds]
+    else:
+        assert report['protocol'] == 'map44m-passage-v1' and report['seed'] == 17
+        assert all('seed' not in row for row in rows)
+    summary = capsys.readouterr().out
+    assert prompt not in summary and text not in summary

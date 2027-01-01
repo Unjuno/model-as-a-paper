@@ -75,26 +75,30 @@ def select(corpus, per_section=3):
     return selected
 
 
-def compare(path, corpus, passages, device, parent_corpus=None):
+def compare(path, corpus, passages, device, parent_corpus=None, *, seeds=None):
     model, tok, state = load_model(path, device)
     check_evaluation_corpus(state, tok, corpus, parent_corpus)
     identity = state['_sha256']
     del state
     results = []
+    decoding = [(0.0, SEED)] + [(0.8, seed) for seed in (seeds or (SEED,))]
     for pid, section, prompt, reference in passages:
         if len(tok.encode(prompt))+1+LENGTH > model.cfg.max_seq_len:
             raise ValueError('model context is too small for the comparison protocol')
-        for temperature in (0.0, 0.8):
-            torch.manual_seed(SEED)
+        for temperature, seed in decoding:
+            torch.manual_seed(seed)
             output = generate(model, tok, prompt, LENGTH, temperature, question=False)
             ids = output['generated_ids']
             if ids and ids[-1] == tok.eos_id:
                 ids = ids[:-1]
             # If EOS occurs early, compare to an equally long author continuation.
-            results.append(dict(paper_id=pid, section=section, prompt=prompt, temperature=temperature,
+            row = dict(paper_id=pid, section=section, prompt=prompt, temperature=temperature,
                                 generated_tokens=len(ids), finished_eos=output['finished_eos'],
                                 reference_4gram=repeated_fourgram_fraction(reference[:len(ids)]),
-                                generated_4gram=repeated_fourgram_fraction(ids), generated_text=output['text']))
+                                generated_4gram=repeated_fourgram_fraction(ids), generated_text=output['text'])
+            if seeds is not None:
+                row['seed'] = seed if temperature else None
+            results.append(row)
     return dict(checkpoint=identity, rows=results)
 
 
@@ -105,15 +109,22 @@ def main():
     p.add_argument('--earlier-training-corpus', type=Path)
     p.add_argument('--device', choices=('cpu','cuda'), default='cpu')
     p.add_argument('--threads', type=int, default=4)
+    p.add_argument('--seeds', type=int, nargs='+', help='sampling seeds for temperature 0.8 (default: 17)')
     a = p.parse_args()
+    if a.seeds is not None and (len(set(a.seeds)) != len(a.seeds)
+                               or any(not 0 <= seed < 2**64 for seed in a.seeds)):
+        p.error('--seeds requires distinct integers from 0 through 2**64 - 1')
     torch.set_num_threads(a.threads)
     corpus = Corpus(a.corpus)
     passages = select(corpus)
     parent = Corpus(a.earlier_training_corpus) if a.earlier_training_corpus else None
     report = dict(protocol='map44m-passage-v1', corpus=corpus.fingerprint, device=a.device,
                   torch=str(torch.__version__), seed=SEED, max_tokens=LENGTH)
+    if a.seeds is not None:
+        report.update(protocol='map44m-passage-v2', seeds=a.seeds)
+        del report['seed']
     for label, path, training in [('earlier', a.earlier, parent), ('later', a.later, None)]:
-        report[label] = compare(path, corpus, passages, a.device, training)
+        report[label] = compare(path, corpus, passages, a.device, training, seeds=a.seeds)
         for temperature in (0.0, 0.8):
             rows = [r for r in report[label]['rows'] if r['temperature']==temperature]
             scored = [r for r in rows if r['generated_4gram'] is not None]
