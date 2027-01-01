@@ -1,0 +1,156 @@
+{
+  "protocol": "same parent, same 20 updates, same paper-only v2 corpus; full validation; test unused",
+  "gpu": "NVIDIA L4",
+  "pytorch": "2.14.1+cu130",
+  "cuda": "13.0",
+  "parameters": 44577280,
+  "sequence_length": 512,
+  "update_tokens": 4096,
+  "microbatch": 8,
+  "steps_per_run": 20,
+  "target_tokens_per_run": 81920,
+  "eager": {
+    "warm_median_tokens_per_second_skip_first_two": 47134.99638620715,
+    "first_step_seconds": 1.5013939559999017,
+    "peak_cuda_memory_mib": 2870.11279296875,
+    "first_loss": 3.0469114780426025,
+    "last_loss": 2.9597134590148926,
+    "all_losses_finite": true,
+    "validation": {
+      "nll": 2.8931787724946303,
+      "bpb": 1.9496817021765276,
+      "targets": 1490875,
+      "windows": 2935
+    },
+    "validation_delta_vs_parent": {
+      "nll": -0.009240602668716846,
+      "bpb": -0.006227320908866574
+    },
+    "continuation_repetition": {
+      "abstract|0.0": {
+        "count": 3,
+        "median_repeat_4gram": 0.8465608465608465
+      },
+      "abstract|0.8": {
+        "count": 3,
+        "median_repeat_4gram": 0.06349206349206349
+      },
+      "introduction|0.0": {
+        "count": 3,
+        "median_repeat_4gram": 0.798941798941799
+      },
+      "introduction|0.8": {
+        "count": 3,
+        "median_repeat_4gram": 0.031746031746031744
+      },
+      "methods|0.0": {
+        "count": 1,
+        "median_repeat_4gram": 0.6666666666666667
+      },
+      "methods|0.8": {
+        "count": 1,
+        "median_repeat_4gram": 0.13227513227513232
+      },
+      "discussion|0.0": {
+        "count": 3,
+        "median_repeat_4gram": 0.8306878306878307
+      },
+      "discussion|0.8": {
+        "count": 3,
+        "median_repeat_4gram": 0.07407407407407407
+      }
+    }
+  },
+  "compiled": {
+    "warm_median_tokens_per_second_skip_first_two": 62521.74268801334,
+    "first_step_seconds": 36.14301597899998,
+    "peak_cuda_memory_mib": 2374.36279296875,
+    "first_loss": 3.0469584465026855,
+    "last_loss": 2.9595508575439453,
+    "all_losses_finite": true,
+    "validation": {
+      "nll": 2.8931784191795256,
+      "bpb": 1.949681462459242,
+      "targets": 1490875,
+      "windows": 2935
+    },
+    "validation_delta_vs_parent": {
+      "nll": -0.009240955983821575,
+      "bpb": -0.006227560626152151
+    },
+    "continuation_repetition": {
+      "abstract|0.0": {
+        "count": 3,
+        "median_repeat_4gram": 0.8465608465608465
+      },
+      "abstract|0.8": {
+        "count": 3,
+        "median_repeat_4gram": 0.06349206349206349
+      },
+      "introduction|0.0": {
+        "count": 3,
+        "median_repeat_4gram": 0.798941798941799
+      },
+      "introduction|0.8": {
+        "count": 3,
+        "median_repeat_4gram": 0.031746031746031744
+      },
+      "methods|0.0": {
+        "count": 1,
+        "median_repeat_4gram": 0.6666666666666667
+      },
+      "methods|0.8": {
+        "count": 1,
+        "median_repeat_4gram": 0.13227513227513232
+      },
+      "discussion|0.0": {
+        "count": 3,
+        "median_repeat_4gram": 0.8306878306878307
+      },
+      "discussion|0.8": {
+        "count": 3,
+        "median_repeat_4gram": 0.07407407407407407
+      }
+    }
+  },
+  "compiled_speedup_over_eager": 1.3264399592976044,
+  "compiled_minus_eager_validation": {
+    "nll": -3.5331510472857985e-07,
+    "bpb": -2.397172855772567e-07
+  },
+  "source_commit": "239e384da3381293408f562ff5b35fda5f12bf60",
+  "pilot_corpus_fingerprint": "e44b2ea0c25a51f1ab388958ce6bcbb563370b13ebce831be71832cb316918e9",
+  "parent_corpus_fingerprint": "f529bb99124d9470c912969ec4c72b5ce760e7e708b761ecd24512626a6a1077",
+  "parent_checkpoint": {
+    "sha256": "38ab3a2af87179daf1d6572a4c125319c34ea1bb408cb6aa5842ab8e5adda879",
+    "processed_tokens": 10000000,
+    "optimizer_steps": 2442
+  },
+  "pilot_split_counts": {
+    "train": 184,
+    "validation": 41,
+    "test": 45
+  },
+  "precision": "bf16",
+  "validation_protocol": "FP32, all 41 validation papers, all target windows",
+  "held_out_test_used": false,
+  "continuation_protocol": {
+    "validation_passages": 10,
+    "sections": [
+      "abstract",
+      "introduction",
+      "methods",
+      "discussion"
+    ],
+    "temperatures": [
+      0.0,
+      0.8
+    ],
+    "generated_text_included": false
+  },
+  "limitations": [
+    "Each execution-only comparison run processed 81,920 train targets (20 updates); this is an engineering qualification, not evidence of full-corpus model quality.",
+    "The v2 full-corpus corpus is not yet finalized; this pilot does not establish the final eligible training-token count.",
+    "The pilot test split was not evaluated."
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "gpu": "NVIDIA L4",
+  "vram_bytes": 23659151360,
+  "compute_capability": [
+    8,
+    9
+  ],
+  "cuda": "13.0",
+  "torch": "2.14.1+cu130",
+  "native_bf16": true,
+  "precision": "bf16",
+  "source_commit": "decf66a74aaa8e0b750f4ef9f0f6bef11b0da156",
+  "corpus_sha256": "e44b2ea0c25a51f1ab388958ce6bcbb563370b13ebce831be71832cb316918e9",
+  "corpus_scope": "fixed 270-paper train-only pilot; validation and test not accessed",
+  "parameters": 44577280,
+  "tokens_per_update": 32768,
+  "optimization_scope": "production context shapes; throughput and VRAM only",
+  "results": [
+    {
+      "seq_len": 1024,
+      "microbatch": 8,
+      "tokens_per_update": 32768,
+      "precision": "bf16",
+      "compile": true,
+      "first_step_seconds": 38.498820144,
+      "median_step_seconds": 0.4222574375,
+      "median_tokens_per_second": 77602.02909727451,
+      "peak_memory_mib": 4320.9,
+      "all_finite": true,
+      "first_loss": 7.309362173080444,
+      "last_loss": 5.686367332935333
+    },
+    {
+      "seq_len": 1024,
+      "microbatch": 16,
+      "tokens_per_update": 32768,
+      "precision": "bf16",
+      "compile": true,
+      "first_step_seconds": 34.262244261,
+      "median_step_seconds": 0.4264322095,
+      "median_tokens_per_second": 76842.2294527581,
+      "peak_memory_mib": 7815.8,
+      "all_finite": true,
+      "first_loss": 7.309448003768921,
+      "last_loss": 5.686190009117126
+    },
+    {
+      "seq_len": 2048,
+      "microbatch": 8,
+      "tokens_per_update": 32768,
+      "precision": "bf16",
+      "compile": true,
+      "first_step_seconds": 49.552979177,
+      "median_step_seconds": 0.4703875505,
+      "median_tokens_per_second": 69671.96790819179,
+      "peak_memory_mib": 7817.1,
+      "all_finite": true,
+      "first_loss": 7.274337530136108,
+      "last_loss": 5.672318816184998
+    },
+    {
+      "seq_len": 2048,
+      "microbatch": 16,
+      "tokens_per_update": 32768,
+      "precision": "bf16",
+      "compile": true,
+      "first_step_seconds": 0.43571684,
+      "median_step_seconds": 0.472594527,
+      "median_tokens_per_second": 69336.51842642017,
+      "peak_memory_mib": 14594.3,
+      "all_finite": true,
+      "first_loss": 7.274377882480621,
+      "last_loss": 5.6733174324035645
+    }
+  ]
+}

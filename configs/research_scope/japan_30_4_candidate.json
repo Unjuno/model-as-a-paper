@@ -1,0 +1,17 @@
+{
+  "basis": "japan-copyright-act-30-4-candidate",
+  "jurisdiction": "Japan",
+  "scope": "private-noncommercial-research",
+  "status": "candidate",
+  "reference": "https://www.bunka.go.jp/seisaku/chosakuken/aiandcopyright.html",
+  "purpose": "Evaluate broad, multi-author scientific-paper-genre continuation; not targeted reproduction of a named paper or author.",
+  "conditions_to_verify": [
+    "the acquisition and processing acts are governed by Japanese law",
+    "the applicable acts are for non-enjoyment information analysis rather than targeted expressive reproduction",
+    "the use does not unreasonably harm a relevant rightsholder market or analysis-database market",
+    "source access terms, opt-outs, and known rights restrictions are recorded",
+    "weights and generated samples remain private during research",
+    "memorization and similarity risks are evaluated before model use"
+  ],
+  "decision_note": "This is a legal-basis candidate, not a conclusion that Article 30-4 applies to every paper."
+}

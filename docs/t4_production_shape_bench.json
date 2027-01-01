@@ -1,0 +1,70 @@
+{
+  "gpu": "Tesla T4",
+  "vram_bytes": 15637086208,
+  "compute_capability": [
+    7,
+    5
+  ],
+  "cuda": "13.0",
+  "torch": "2.14.1+cu130",
+  "native_bf16": false,
+  "precision": "fp16",
+  "source_commit": "decf66a74aaa8e0b750f4ef9f0f6bef11b0da156",
+  "corpus_sha256": "e44b2ea0c25a51f1ab388958ce6bcbb563370b13ebce831be71832cb316918e9",
+  "corpus_scope": "fixed 270-paper train-only pilot; no validation/test access",
+  "parameters": 44577280,
+  "tokens_per_update": 32768,
+  "optimization_scope": "production context shapes; throughput and VRAM only",
+  "results": [
+    {
+      "seq_len": 1024,
+      "microbatch": 8,
+      "tokens_per_update": 32768,
+      "precision": "fp16",
+      "compile": true,
+      "first_step_seconds": 46.60743373499997,
+      "median_step_seconds": 0.8292910459999803,
+      "median_tokens_per_second": 39513.28436500588,
+      "peak_memory_mib": 4321.0,
+      "all_finite": true,
+      "first_loss": 7.310428977012634,
+      "last_loss": 5.687138348817825
+    },
+    {
+      "seq_len": 1024,
+      "microbatch": 16,
+      "tokens_per_update": 32768,
+      "precision": "fp16",
+      "compile": true,
+      "first_step_seconds": 36.37303483400001,
+      "median_step_seconds": 0.8263948255000457,
+      "median_tokens_per_second": 39652.04515632498,
+      "peak_memory_mib": 7814.5,
+      "all_finite": true,
+      "first_loss": 7.310455799102783,
+      "last_loss": 5.687169581651688
+    },
+    {
+      "seq_len": 2048,
+      "microbatch": 8,
+      "tokens_per_update": 32768,
+      "precision": "fp16",
+      "compile": true,
+      "first_step_seconds": 54.20475499700001,
+      "median_step_seconds": 1.0371441270000332,
+      "median_tokens_per_second": 31594.988512568954,
+      "peak_memory_mib": 7814.7,
+      "all_finite": true,
+      "first_loss": 7.272671103477478,
+      "last_loss": 5.670340299606323
+    },
+    {
+      "seq_len": 2048,
+      "microbatch": 16,
+      "tokens_per_update": 32768,
+      "precision": "fp16",
+      "compile": true,
+      "oom": "CUDA out of memory. Tried to allocate 2.00 GiB. GPU 0 has a total capacity of 14.56 GiB of which 455.81 MiB is free. Including non-PyTorch memory, this process has 14.12 GiB memory in use. Of the allocated memory 12.25 GiB is allocated by PyTorch, and 1.73 GiB is reserved by PyTorch but unallocated."
+    }
+  ]
+}
