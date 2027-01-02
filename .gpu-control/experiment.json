@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "task": "train",
+  "entrypoint": "scripts/gpu_control_smoke.py",
+  "python_version": "3.12",
+  "dependencies_lock": ".gpu-control/requirements.lock",
+  "gpu_profiles": ["T4", "L4"],
+  "outputs": ["metrics.json", "checkpoint/checkpoint.pt"]
+}
